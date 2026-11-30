@@ -22,7 +22,7 @@ import { PICTURE_DIR, picturePath, pictureProblem, firstImage } from './picture.
 import { DEFAULT_CHECK_PROMPT, promptOf, recallFor, typedTexts, buildCheckText, copyShortcutOf, DEFAULT_COPY_SHORTCUT, checkTypedFor } from './recall.js';
 import { toDom, plainText, toggleWrap, toggleLinePrefix, toggleFence, firstLine, insertTable, insertRule } from './markdown.js';
 
-const APP_VERSION = '38';   // shown in Settings; keep in step with CACHE in sw.js
+const APP_VERSION = '39';   // shown in Settings; keep in step with CACHE in sw.js
 const CORE = [CURRENT, PREPARED, STATE, ...WEEK_FILES];
 const $ = s => document.querySelector(s);
 
@@ -442,7 +442,7 @@ function renderList(path) {
     const counts = sectionsOf(doc).filter(sec => sec.cards.length || targets[sec.name]).map(sec => sec.name + ' ' + sec.cards.length + covers(sec.name, targets)).join(' · ');
     return [dateLine(), recallPanel('today', 'today’s cards'),
       h('p', { class: 'note hidden-list', text: 'Today’s cards are hidden: ' + (counts || 'none') + '.' }),
-      reminder(date), preparedReminder(), pictureSection(), quickQueue()];
+      reminder(date), preparedReminder(), pictureSection(true), quickQueue()];
   }
   const out = isToday ? [dateLine(), recallBar('today')] : [];
   let secs = sectionsOf(doc);
@@ -1369,14 +1369,16 @@ function openPicture() {
   document.addEventListener('keydown', key);
   document.body.append(box);
 }
-function pictureSection() {
+// hidden: Today's cards are hidden for recall, so the picture (a hint) is too; saving one still works
+function pictureSection(hidden) {
   const file = h('input', { type: 'file', accept: 'image/*', hidden: true, onchange: ev => { const f = ev.target.files[0]; if (f) savePicture(f); ev.target.value = ''; } });
   const paste = navigator.clipboard && navigator.clipboard.read ? btn('📋 Paste picture', pastePicture) : null;
   const choose = btn('Choose a file…', () => file.click(), 'link');
-  const gemini = h('a', { class: 'link-out', href: 'https://gemini.google.com/app', target: 'wd-gemini', rel: 'noopener', title: 'Opens Gemini in its own tab (the same one each time)' }, 'Gemini ↗');
   const sec = h('section', { class: 'sec picture' }, h('h2', { text: 'Picture' }),
-    h('div', { class: 'row' }, btn('🖼 Copy picture prompt', copyImagePrompt, null, 'Today’s cards in a prompt for an AI that makes pictures (Settings → Picture prompt)'), gemini),
-    pic
+    h('div', { class: 'row' }, btn('🖼 Copy picture prompt', copyImagePrompt, null, 'Today’s cards in a prompt for an AI that makes pictures (Settings → Picture prompt)')),
+    pic && hidden
+      ? h('p', { class: 'note', text: 'Today’s picture is saved; it shows with today’s cards. A new one (drop or Ctrl+V here) replaces it.' })
+      : pic
       ? [h('button', { type: 'button', class: 'picture-thumb', title: 'Open full screen', onclick: openPicture }, h('img', { src: pic.url, alt: 'Today’s picture' })),
          h('div', { class: 'row' }, paste, choose, btn('Remove', () => clearPicture(), 'link danger-link')),
          h('p', { class: 'note', text: 'Tap it for full screen. A new one (drop, paste or choose) replaces it; ✓ Remembered clears it.' })]
