@@ -12,7 +12,7 @@ import {
   sectionsList, activeSections, sectionKey, addSectionPlan, renameSectionPlan, removeSectionPlan, moveSectionPlan,
   splitPlan, splitAllPlan, splitParts, coverage, coverageText, minCoverage, daysText, mergePlan, queueAddOp, queueToPreparedPlan, queueToEndPlan, forgotPlan
 } from './ops.js';
-import { queueSettings, queueFiles, isQueueFile, queueNumber, queuePath, appendTarget, soonTarget, QUEUE_SECTION } from './queue.js';
+import { queueSettings, queueFiles, isQueueFile, queueNumber, queuePath, appendTarget, soonTarget, QUEUE_SECTION, soonDaysOf, soonPlace, clampDays } from './queue.js';
 import { createVersions } from './versions.js';
 import { captureText, captureMode, captureUrl, bookmarklet, joinCapture, CAPTURE_LOCK } from './capture.js';
 import { mountTimer } from './timer-ui.js';
@@ -20,7 +20,7 @@ import { timerSettings, clampTotal, shortcutOf, shortcutLabel, matchesShortcut, 
 import { DEFAULT_CHECK_PROMPT, promptOf, recallFor, typedTexts, buildCheckText, copyShortcutOf, DEFAULT_COPY_SHORTCUT, checkTypedFor } from './recall.js';
 import { toDom, plainText, toggleWrap, toggleLinePrefix, toggleFence, firstLine, insertTable, insertRule } from './markdown.js';
 
-const APP_VERSION = '36';   // shown in Settings; keep in step with CACHE in sw.js
+const APP_VERSION = '37';   // shown in Settings; keep in step with CACHE in sw.js
 const CORE = [CURRENT, PREPARED, STATE, ...WEEK_FILES];
 const $ = s => document.querySelector(s);
 
@@ -168,7 +168,7 @@ async function sync() {
   if (!navigator.onLine) return updateStatus();
   updateStatus('Syncing…');
   try {
-    if (CAPTURE) { await engine.sync([STATE]); updateStatus(); return; }
+    if (CAPTURE) { await engine.sync([STATE, PREPARED]); updateStatus(); return; }
     await flushCaptureLeftovers();
     const changed = await engine.sync(CORE);
     if (changed.length) backgroundRender();
@@ -289,7 +289,7 @@ function renderEditor() {
     // Focus moved elsewhere without a click (keyboard, or a tap on iOS that makes no click event).
     // Clicks are handled earlier, in the document click listener. Switching windows is not leaving.
     setTimeout(() => {
-      if (editing === e && !editorFocused() && document.hasFocus() && !(document.activeElement && document.activeElement.closest('.editor'))) autoSave();
+      if (editing === e && !editorFocused() && document.hasFocus() && !(document.activeElement && document.activeElement.closest('.editor, .keep-edit'))) autoSave();
     }, 400);
   });
   requestAnimationFrame(grow);
@@ -681,26 +681,62 @@ function loadQueueFile(p) {
   engine.load(p).then(() => { queueLoading.delete(p); backgroundRender(); },
     e => { queueLoading.delete(p); queueFailed.add(p); handleErr(e); render(); });
 }
-/** Where a new card goes: soon (after the first soonAfter cards) or the end; loads the files it needs */
-async function queueTarget(key, soon) {
+// Soon: where the card comes up in about `days` days (the area's setting unless given): days × the area's cards
+// a day ahead of it, Preparation's cards counted first (soonPlace in queue.js). → { path, index, days? }
+const perDayOf = area => (area ? targetsOf(engine.state())[area.name] : 0) || 0;
+// Where a new card goes (soon, or the end); loads the queue files it needs
+async function queueTarget(key, soon, days) {
   const paths = queuePaths(key), set = queueSettings(engine.state()), files = [];
+  let skip = 0;
+  if (soon) {
+    const area = sectionsList(engine.state()).find(a => a.key === key);
+    days = days || soonDaysOf(engine.state(), key);
+    skip = soonPlace(days, perDayOf(area), area ? preparedCount(area.name) : 0).skip;
+  }
   try {
     if (soon) {
       let seen = 0;
       for (const p of paths) {
         await engine.load(p);
         files.push({ path: p, count: queueCount(p) });
-        if ((seen += files[files.length - 1].count) >= set.soonAfter) break;
+        if ((seen += files[files.length - 1].count) >= skip) break;
       }
-      return soonTarget(files, key, set);
+      return { ...soonTarget(files, key, { ...set, soonAfter: skip }), days };
     }
     if (paths.length) { const p = paths[paths.length - 1]; await engine.load(p); files.push({ path: p, count: queueCount(p) }); }
     return appendTarget(files, key, set);
   } catch (e) {
     if (!(e instanceof TypeError)) throw e;
     // Offline with the files not on this device: soon → into the front file (about the right place), end → the last file
-    return soon ? { path: paths[0] || queuePath(key, 1), index: set.soonAfter } : { path: paths[paths.length - 1] || queuePath(key, 1), index: 1e9 };
+    return soon ? { path: paths[0] || queuePath(key, 1), index: skip, days } : { path: paths[paths.length - 1] || queuePath(key, 1), index: 1e9 };
   }
+}
+// ✗ Forgot: back where it comes up in about the area's soon days; it was prepared already, so it may land in Preparation
+async function forgotTarget(area) {
+  const days = soonDaysOf(engine.state(), area.key);
+  const place = soonPlace(days, perDayOf(area), preparedCount(area.name));
+  if (place.prepared != null) return { path: PREPARED, section: area.name, index: place.prepared, days };
+  return queueTarget(area.key, true, days);
+}
+// Opens a new queue note (soon in `days` days, or at the end), or moves the open one there with its text
+function openQueueNote(key, soon, days) {
+  const moving = !!editing && !editing.id && isQueueFile(editing.path);
+  // a new object right away: a save pending from the text box's blur (iOS) leaves this note alone
+  const e = moving ? (editing = { ...editing, soon, days }) : null;
+  queueTarget(key, soon, days).then(t => {
+    if (moving ? editing !== e : editing) return;
+    editing = moving ? { ...e, path: t.path, index: t.index, days: t.days } : { path: t.path, section: QUEUE_SECTION, id: null, index: t.index, text: '', soon, days: t.days };
+    saveDraft(); render(); focusEditor();
+  }, handleErr);
+}
+// Where the open note goes; for Soon with a days box (starts from the area's setting each time, not remembered)
+function queueNoteLine(note, areaName, onDays) {
+  const where = areaName + ' queue, file ' + queueNumber(note.path) + (note.index < 1e9 ? ', card ' + (note.index + 1) : ', at the end') + '.';
+  if (note.soon === false || !note.days) return h('p', { class: 'note', text: where });
+  return h('p', { class: 'note soon-line' }, 'Comes up in about ',
+    h('input', { type: 'number', class: 'days', min: '1', max: '365', inputmode: 'numeric', value: String(note.days), 'aria-label': 'Days until it comes up',
+      onchange: ev => { const d = clampDays(ev.target.value); if (d && d !== note.days) onDays(d); else ev.target.value = String(note.days); } }),
+    ' days: ' + where);
 }
 // How to add several cards at once (above an editor for new queue cards)
 const manyHint = () => h('p', { class: 'note', text: 'One card: type and Save. Several: one per line, then ✂ Save line by line; or put ― lines between them (the ― button), then ✂ Save at ― lines.' });
@@ -728,7 +764,7 @@ async function newCaptureNote(text, soon = true) {
   const area = areas.find(a => a.key === quickArea) || areas[0];
   try {
     const t = await queueTarget(area.key, soon);
-    editing = { path: t.path, section: QUEUE_SECTION, id: null, index: t.index, text: text || '', soon };
+    editing = { path: t.path, section: QUEUE_SECTION, id: null, index: t.index, text: text || '', soon, days: t.days };
   } catch (e) { handleErr(e); }
   saveDraft(); render(); focusEditor();
 }
@@ -839,28 +875,18 @@ function quickQueue() {
   const adding = editing && !editing.id && isQueueFile(editing.path) ? editing : null;
   const area = areas.find(a => a.key === (adding ? adding.path.split('/')[1] : quickArea)) || areas[0];
   let soon = adding ? adding.soon !== false : true;
-  const open = (a, s) => {
-    const moving = !!editing && !editing.id && isQueueFile(editing.path);
-    // a new object right away: a save pending from the text box's blur (iOS) leaves this note alone
-    const e = moving ? (editing = { ...editing, soon: s }) : null;
-    queueTarget(a.key, s).then(t => {
-      if (moving ? editing !== e : editing) return;
-      // the open note goes to the new place with its text; or a new note
-      editing = moving ? { ...e, path: t.path, index: t.index } : { path: t.path, section: QUEUE_SECTION, id: null, index: t.index, text: '', soon: s };
-      saveDraft(); render(); focusEditor();
-    }, handleErr);
-  };
+  const open = (a, s, d) => openQueueNote(a.key, s, d);
   const pick = a => { quickArea = a.key; store.set('wd.quickArea', a.key); if (adding) open(a, soon); else render(); };
   const keep = (label, on, fn, title) => h('button', { type: 'button', class: on ? 'on' : null, 'aria-pressed': String(on), title,
     onmousedown: ev => ev.preventDefault(), onclick: fn }, label);
   const add = s => btn(s ? '+ Soon' : '+ To the end', () => { autoSave(); open(area, s); }, 'add',
-    s ? 'After the first ' + queueSettings(engine.state()).soonAfter + ' cards of the ' + area.name + ' queue' : 'At the end of the ' + area.name + ' queue');
+    s ? 'Comes up in about ' + soonDaysOf(engine.state(), area.key) + ' days (Settings → Queue)' : 'At the end of the ' + area.name + ' queue');
   return h('section', { class: 'sec quick-queue keep-edit' },
     h('h2', { text: 'Add to a queue' }),
     h('div', { class: 'seg' }, areas.map(a => keep(a.name, a === area, () => pick(a)))),
     adding ? [
-      h('div', { class: 'seg' }, keep('Soon', soon, () => open(area, true), 'After the first cards of the queue'), keep('At the end', !soon, () => open(area, false))),
-      h('p', { class: 'note', text: area.name + ' queue, file ' + queueNumber(adding.path) + (adding.index < 1e9 ? ', card ' + (adding.index + 1) : ', at the end') + '.' }), manyHint(),
+      h('div', { class: 'seg' }, keep('Soon', soon, () => open(area, true), 'Comes up in about ' + soonDaysOf(engine.state(), area.key) + ' days'), keep('At the end', !soon, () => open(area, false))),
+      queueNoteLine(adding, area.name, d => open(area, true, d)), manyHint(),
       renderEditor()]
     : h('div', { class: 'row queue-add' }, add(true), add(false)));
 }
@@ -868,12 +894,10 @@ function renderQueue(area) {
   // a file just emptied is deleted on the next flush: not shown meanwhile
   const key = area.key, paths = queuePaths(key).filter(p => !engine.isLoaded(p) || queueCount(p) > 0), set = queueSettings(engine.state());
   const adding = editing && !editing.id && isQueueFile(editing.path) && editing.path.split('/')[1] === key;
-  const addBtn = soon => btn(soon ? '+ Add soon' : '+ Add to the end', () => {
-    autoSave();
-    queueTarget(key, soon).then(t => startEdit(t.path, QUEUE_SECTION, null, t.index), handleErr);
-  }, 'add', soon ? 'After the first ' + set.soonAfter + ' cards of the queue' : 'At the end of the queue');
+  const addBtn = soon => btn(soon ? '+ Add soon' : '+ Add to the end', () => { autoSave(); openQueueNote(key, soon); },
+    'add', soon ? 'Comes up in about ' + soonDaysOf(engine.state(), key) + ' days (Settings → Queue)' : 'At the end of the queue');
   const out = [h('p', { class: 'date', text: 'Notes waiting to become cards, front first. ↑ Prepared puts one at the end of Prepared.' })];
-  if (adding) out.push(h('p', { class: 'note', text: 'New card: file ' + queueNumber(editing.path) + (editing.index < 1e9 ? ', card ' + (editing.index + 1) : ', at the end') + '.' }), manyHint(), renderEditor());
+  if (adding) out.push(h('div', { class: 'keep-edit' }, queueNoteLine(editing, area.name, d => openQueueNote(key, true, d))), manyHint(), renderEditor());
   else out.push(h('div', { class: 'row queue-add' }, addBtn(true), addBtn(false)));
   if (!paths.length) { out.push(h('p', { class: 'empty', text: 'The ' + area.name + ' queue is empty.' })); return out; }
   let p = queueAt[key];
@@ -925,8 +949,18 @@ function queueSettingsView() {
   return h('section', { class: 'sec' }, h('h2', { text: 'Queue' }),
     h('p', { class: 'note', text: 'Notes waiting to be prepared (Preparation → Queue), kept in files of up to this many cards. A new file starts at the end of the queue when the last one is full; an empty file is deleted.' }),
     num('fileSize', 'Cards per file'),
-    num('soonAfter', 'Add soon after … cards'),
-    h('p', { class: 'note', text: 'Add soon and ✗ Forgot (in the weekly check) put a card after this many cards from the front of the queue, so it comes up again soon. Saved in Dropbox, so all your devices use these.' }));
+    h('p', { class: 'note', text: 'Add soon and ✗ Forgot (in the weekly check) put a card where it comes up in about this many days: days × the area’s cards a day ahead of it, counting the Preparation cards first. A new note goes into the queue (right after Preparation if that is already longer); a forgotten card goes into Preparation when it lands there. When adding, you can change the days for that one note.' }),
+    activeSections(engine.state()).map(a => h('label', { class: 'setting' }, h('span', { text: a.name + ': soon in … days' }),
+      h('input', { type: 'number', min: '1', max: '365', inputmode: 'numeric', value: String(soonDaysOf(engine.state(), a.key)), 'aria-label': a.name + ' soon days',
+        onchange: ev => saveSoonDays(a, ev.target.value) }))),
+    h('p', { class: 'note', text: 'Saved in Dropbox, so all your devices use these.' }));
+}
+function saveSoonDays(area, raw) {
+  const state = engine.state(), old = state.queue, v = clampDays(raw);
+  if (!v || v === soonDaysOf(state, area.key)) { render(); return; }
+  const q = old && typeof old === 'object' ? old : {};
+  commit(stateOp('queue', { ...q, soonDays: { ...(q.soonDays && typeof q.soonDays === 'object' ? q.soonDays : {}), [area.key]: v } }),
+    area.name + ': soon = in about ' + v + ' days.', stateOp('queue', old ?? null));
 }
 function openPrepArea(name) {
   prepArea = name; store.set('wd.prepArea', name); menuFor = null;
@@ -1011,11 +1045,11 @@ function renderCheck() {
                 leave(ev, () => commit(deleteOp(day.file, card.id), 'Removed. The text is copied.', restoreOp(day.file, sec.name, card, i)));
                 return;
               }
-              leave(ev, () => queueTarget(area.key, true).then(t => {
+              leave(ev, () => forgotTarget(area).then(t => {
                 const plan = forgotPlan(day.file, sec.name, card, i, t, date);
                 commit(plan.ops, plan.message, plan.undo);
               }, e => { handleErr(e); render(); }));
-            }, null, 'Back into the queue, to come up again soon'),
+            }, null, 'Back where it comes up again in about ' + soonDaysOf(engine.state(), (sectionsList(engine.state()).find(a => a.name === sec.name) || {}).key) + ' days'),
             btn('⋯', () => { menuFor = menuFor === card.id ? null : card.id; render(); }, 'icon' + (menuFor === card.id ? ' on' : ''), 'More actions'),
             menuFor === card.id ? h('span', { class: 'more' }, sectionPicker(day.file, sec.name, card, i),
               (n => mergeButton(day.file, sec.name, card, n, sec.cards.indexOf(n)))(due[due.indexOf(card) + 1])) : null
@@ -1241,9 +1275,19 @@ function render() {
   $('[data-tab=prepared]').classList.toggle('blink', short.some(x => x.have === 0));
 }
 
+// Timer Start: the cursor goes to the first empty typing box (Recall on Today, or the weekly check); the
+// last box if none is empty. Called inside the tap or key press, so the iPhone opens the keyboard.
+function focusFirstBox() {
+  const boxes = [...document.querySelectorAll('.recall textarea, .check-typed textarea')];
+  const t = boxes.find(b => !b.value.trim()) || boxes[boxes.length - 1];
+  if (!t) return;
+  t.focus({ preventScroll: true });
+  t.setSelectionRange(t.value.length, t.value.length);
+  t.scrollIntoView({ block: 'nearest' });
+}
 /* ============ Start ============ */
 function wire() {
-  if (!CAPTURE) timer = mountTimer({ button: $('#timerBtn'), panel: $('#timerPanel'), store, settings: () => timerSettings(engine.state()) });
+  if (!CAPTURE) timer = mountTimer({ button: $('#timerBtn'), panel: $('#timerPanel'), store, settings: () => timerSettings(engine.state()), onStart: focusFirstBox });
   // Settings → Timer → Change: the next key combination becomes the shortcut (before any other key handling)
   window.addEventListener('keydown', ev => {
     if (!recordingShortcut) return;
@@ -1282,7 +1326,7 @@ function wire() {
   // (its handlers still run, even though the page was redrawn).
   document.addEventListener('click', ev => {
     if (!ev.isTrusted) return;   // not a real tap (a script click)
-    if (editing && !(ev.target.closest && ev.target.closest('.editor, .keep-edit button'))) autoSave();
+    if (editing && !(ev.target.closest && ev.target.closest('.editor, .keep-edit button, .keep-edit input, .keep-edit label'))) autoSave();
   }, true);
   window.addEventListener('online', sync);
   window.addEventListener('offline', () => updateStatus());

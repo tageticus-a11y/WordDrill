@@ -280,13 +280,17 @@ export function queueToEndPlan(doc, qPath, card, index, target) {
  * Forgot in the weekly check: the card goes back into its area's queue at target (the "soon" place),
  * without its moved date and with forgot=date. The queue file is written first, so it can't be lost.
  */
+// target: { path, index } in a queue file, or { path: PREPARED, section: <area>, index } (soonPlace);
+// days (optional) goes into the message
 export function forgotPlan(weekPath, section, card, index, target, date) {
   const meta = { ...card.meta, forgot: date };
   delete meta.moved;
+  const toPrepared = target.path === PREPARED;
+  const when = target.days ? 'in about ' + daysText(target.days) : 'soon';
   return {
-    ops: [moveOp(weekPath, target.path, QUEUE_SECTION, { ...card, meta }, {}, target.index)],
+    ops: [moveOp(weekPath, target.path, toPrepared ? target.section : QUEUE_SECTION, { ...card, meta }, {}, target.index)],
     undo: [moveOp(target.path, weekPath, section, card, {}, index)],
-    message: 'Back in the queue: it comes up again soon.'
+    message: (toPrepared ? 'Back in Preparation' : 'Back in the queue') + ': it comes up again ' + when + '.'
   };
 }
 /** Sections whose Prepared list holds less than one day's portion: [{ section, have, need }] */

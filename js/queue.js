@@ -14,7 +14,27 @@ export function queueSettings(state) {
   return { fileSize: clampN(q.fileSize, DEFAULT_QUEUE.fileSize), soonAfter: clampN(q.soonAfter, DEFAULT_QUEUE.soonAfter) };
 }
 
-const QUEUE_RE = /^queue\/([^/]+)\/(\d{4,})\.md$/;
+// "Soon" is a number of days per area (state.json queue.soonDays = { <area key>: days }), 14 unless set.
+// (queue.soonAfter, a number of cards until v36, is no longer used and is kept as it is.)
+export const DEFAULT_SOON_DAYS = 14;
+export const clampDays = v => { const n = parseInt(v, 10); return Number.isFinite(n) ? Math.max(1, Math.min(365, n)) : null; };
+export function soonDaysOf(state, key) {
+  const d = state && state.queue && state.queue.soonDays;
+  return (d && typeof d === 'object' && clampDays(d[key])) || DEFAULT_SOON_DAYS;
+}
+/**
+ * Where a card lands that should come up in about `days` days, for an area that learns perDay cards a day
+ * and has `prepared` cards in Preparation (they come first): ahead = days × perDay cards before it.
+ * → { ahead, prepared: index in Preparation if it lands among those (else null), skip: cards to pass in the queue }
+ * A new note always goes to the queue at `skip` (right after Preparation when that is already longer);
+ * a forgotten card, which was prepared before, goes into Preparation when it lands there.
+ */
+export function soonPlace(days, perDay, prepared) {
+  const ahead = Math.max(1, days) * Math.max(1, perDay || 0);
+  return { ahead, prepared: ahead < prepared ? ahead : null, skip: Math.max(0, ahead - prepared) };
+}
+
+const QUEUE_RE =/^queue\/([^/]+)\/(\d{4,})\.md$/;
 export const queueDir = key => 'queue/' + key + '/';
 export const queuePath = (key, n) => queueDir(key) + String(n).padStart(4, '0') + '.md';
 export const isQueueFile = path => QUEUE_RE.test(path);

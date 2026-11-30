@@ -89,7 +89,7 @@ function vibrate(name) {
 }
 
 // settings(): { cycles, shortcut } from Settings (state.json). Returns { refresh } to call when they change.
-export function mountTimer({ button, panel, store, settings }) {
+export function mountTimer({ button, panel, store, settings, onStart }) {
   let s = timerState(store.get('wd.timer'), settings().cycles);
   let open = store.get('wd.timerOpen') !== false;   // open unless closed with ✕
   let last = elapsedOf(s, Date.now());
@@ -130,7 +130,7 @@ export function mountTimer({ button, panel, store, settings }) {
   function toggle() {
     const now = Date.now();
     if (timerView(s, now).running) { s = pauseTimer(s, now); stopLoop(); }
-    else { wakeAudio(); s = startTimer(s, now); signal('even'); startLoop(); }
+    else { wakeAudio(); s = startTimer(s, now); signal('even'); startLoop(); if (onStart) onStart(); }   // onStart: inside the tap (iOS opens the keyboard only then)
     last = elapsedOf(s, now);
     save(); draw();
   }

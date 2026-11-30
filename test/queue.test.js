@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { queueSettings, queuePath, isQueueFile, queueFiles, nextQueuePath, appendTarget, soonTarget, filesForSoon, splitBlocks, chunk } from '../js/queue.js';
+import { queueSettings, queuePath, isQueueFile, queueFiles, nextQueuePath, appendTarget, soonTarget, filesForSoon, splitBlocks, chunk, soonDaysOf, soonPlace, clampDays, DEFAULT_SOON_DAYS } from '../js/queue.js';
 import { parseDoc, serializeDoc, allCards, hashId } from '../js/format.js';
 import { applyOp, opTargets, PREPARED, queueAddOp, queueToPreparedPlan, queueToEndPlan, forgotPlan, removeSectionPlan } from '../js/ops.js';
 
@@ -119,4 +119,47 @@ test('an area with cards in its queue cannot be removed', () => {
   const r = removeSectionPlan({}, 'english', [], '2026-11-24', 2);
   assert.match(r.error, /queue/);
   assert.ok(removeSectionPlan({}, 'english', [], '2026-11-24', 0).ops);
+});
+
+test('soon in days, per area: 14 unless set; clamped to 1…365', () => {
+  assert.equal(DEFAULT_SOON_DAYS, 14);
+  assert.equal(soonDaysOf({}, 'english'), 14);
+  assert.equal(soonDaysOf({ queue: { soonAfter: 50 } }, 'english'), 14);   // the old card count is ignored
+  assert.equal(soonDaysOf({ queue: { soonDays: { english: 9 } } }, 'english'), 9);
+  assert.equal(soonDaysOf({ queue: { soonDays: { english: 9 } } }, 'armenian'), 14);
+  assert.equal(soonDaysOf({ queue: { soonDays: { english: 'x' } } }, 'english'), 14);
+  assert.equal(soonDaysOf({ queue: { soonDays: { english: 900 } } }, 'english'), 365);
+  assert.equal(clampDays('0'), 1);
+  assert.equal(clampDays(''), null);
+});
+
+test('where a soon card lands: days × cards a day, Preparation counted first', () => {
+  // 14 days at 2 a day = 28 cards ahead; 10 prepared → 18 queue cards to pass
+  assert.deepEqual(soonPlace(14, 2, 10), { ahead: 28, prepared: null, skip: 18 });
+  // Preparation already longer: a new note goes right after it (front of the queue);
+  // a forgotten card goes into Preparation at that place
+  assert.deepEqual(soonPlace(3, 2, 10), { ahead: 6, prepared: 6, skip: 0 });
+  // exactly at the end of Preparation: the front of the queue
+  assert.deepEqual(soonPlace(5, 2, 10), { ahead: 10, prepared: null, skip: 0 });
+  // an area without a target counts as 1 a day
+  assert.deepEqual(soonPlace(4, 0, 0), { ahead: 4, prepared: null, skip: 4 });
+  // skip 0 → the very front of the queue
+  assert.deepEqual(soonTarget(files(30, 50), 'english', { fileSize: 50, soonAfter: 0 }), { path: P(1), index: 0 });
+});
+
+test('Forgot into Preparation when the soon place is among the prepared cards; Undo', () => {
+  const WEEK = 'week/4-thu.md';
+  const docs = { [WEEK]: parseDoc('## English\n<!-- card id=w added=2026-10-01 moved=2026-11-05 -->\nforgotten\n'),
+    [PREPARED]: parseDoc('## English\n<!-- card id=p1 -->\none\n\n<!-- card id=p2 -->\ntwo\n\n<!-- card id=p3 -->\nthree\n') };
+  const card = allCards(docs[WEEK])[0];
+  const plan = forgotPlan(WEEK, 'English', card, 0, { path: PREPARED, section: 'English', index: 2, days: 1 }, '2026-11-12');
+  assert.deepEqual(opTargets(plan.ops[0]), [PREPARED, WEEK]);   // Preparation first: never lost
+  const after = apply(plan.ops, { ...docs });
+  assert.deepEqual(idsOf(after[PREPARED]), ['p1', 'p2', 'w', 'p3']);
+  assert.equal(after[PREPARED].sections[0].name, 'English');
+  assert.deepEqual(allCards(after[PREPARED])[2].meta, { added: '2026-10-01', forgot: '2026-11-12' });
+  assert.equal(plan.message, 'Back in Preparation: it comes up again in about 1 day.');
+  const back = apply(plan.undo, after);
+  assert.deepEqual(allCards(back[WEEK])[0], card);
+  assert.deepEqual(idsOf(back[PREPARED]), ['p1', 'p2', 'p3']);
 });
