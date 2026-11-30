@@ -22,7 +22,7 @@ import { PICTURE_DIR, picturePath, pictureProblem, firstImage } from './picture.
 import { DEFAULT_CHECK_PROMPT, promptOf, recallFor, typedTexts, buildCheckText, copyShortcutOf, DEFAULT_COPY_SHORTCUT, checkTypedFor } from './recall.js';
 import { toDom, plainText, toggleWrap, toggleLinePrefix, toggleFence, firstLine, insertTable, insertRule } from './markdown.js';
 
-const APP_VERSION = '39';   // shown in Settings; keep in step with CACHE in sw.js
+const APP_VERSION = '40';   // shown in Settings; keep in step with CACHE in sw.js
 const CORE = [CURRENT, PREPARED, STATE, ...WEEK_FILES];
 const $ = s => document.querySelector(s);
 
@@ -502,7 +502,13 @@ function renderList(path) {
       cards,
       adding ? renderEditor() : btn('+ Add', () => startEdit(path, sec.name, null), 'add')));
   }
-  if (isToday) out.push(reminder(date), preparedReminder(), pictureSection(), quickQueue());
+  if (isToday) {
+    // With a picture, cards and picture share a .today-split: on a wide computer window (CSS) the picture is a
+    // column on the left of the cards; elsewhere it stays below them, as before
+    const rest = out.splice(2).concat(reminder(date), preparedReminder());
+    out.push(pic ? h('div', { class: 'today-split' }, h('div', { class: 'today-cards' }, rest), pictureSection()) : [...rest, pictureSection()], quickQueue());
+    return out.flat();
+  }
   return out;
 }
 // How many days Preparation lasts for an area (P prepared / T a day), shown on Today: "(2.5 days, 250%)"
@@ -515,6 +521,8 @@ function coverView(name, target) {
 // A card's buttons: main, then ⋯ (the other actions). On a computer ↑ ↓ and Delete stay in the row; on a
 // phone (touch) they are under ⋯ with the rest.
 const desktop = () => matchMedia('(hover: hover) and (pointer: fine)').matches;
+// The header's height (the timer panel changes it), for the sticky picture column beside Today's cards
+{ const top = $('header.top'); if (top && window.ResizeObserver) new ResizeObserver(() => document.documentElement.style.setProperty('--header-h', top.offsetHeight + 'px')).observe(top); }
 function cardButtons(main, id, more, { up, down, del, rest }) {
   const toggle = btn('⋯', () => { menuFor = more ? null : id; render(); }, 'icon' + (more ? ' on' : ''), 'More actions');
   const arrow = (label, title, fn) => h('button', { type: 'button', class: 'icon', title, 'aria-label': title, disabled: !fn, onclick: fn || null }, label);
