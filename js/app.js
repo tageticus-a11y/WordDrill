@@ -17,10 +17,12 @@ import { createVersions } from './versions.js';
 import { captureText, captureMode, captureUrl, bookmarklet, joinCapture, CAPTURE_LOCK } from './capture.js';
 import { mountTimer } from './timer-ui.js';
 import { timerSettings, clampTotal, shortcutOf, shortcutLabel, matchesShortcut, DEFAULT_SHORTCUT } from './timer.js';
+import { DEFAULT_IMAGE_PROMPT, imagePromptOf, buildImageText } from './recall.js';
+import { PICTURE_DIR, picturePath, pictureProblem, firstImage } from './picture.js';
 import { DEFAULT_CHECK_PROMPT, promptOf, recallFor, typedTexts, buildCheckText, copyShortcutOf, DEFAULT_COPY_SHORTCUT, checkTypedFor } from './recall.js';
 import { toDom, plainText, toggleWrap, toggleLinePrefix, toggleFence, firstLine, insertTable, insertRule } from './markdown.js';
 
-const APP_VERSION = '37';   // shown in Settings; keep in step with CACHE in sw.js
+const APP_VERSION = '38';   // shown in Settings; keep in step with CACHE in sw.js
 const CORE = [CURRENT, PREPARED, STATE, ...WEEK_FILES];
 const $ = s => document.querySelector(s);
 
@@ -171,6 +173,7 @@ async function sync() {
     if (CAPTURE) { await engine.sync([STATE, PREPARED]); updateStatus(); return; }
     await flushCaptureLeftovers();
     const changed = await engine.sync(CORE);
+    syncPicture();
     if (changed.length) backgroundRender();
     updateStatus();
   } catch (e) { handleErr(e); }
@@ -439,7 +442,7 @@ function renderList(path) {
     const counts = sectionsOf(doc).filter(sec => sec.cards.length || targets[sec.name]).map(sec => sec.name + ' ' + sec.cards.length + covers(sec.name, targets)).join(' · ');
     return [dateLine(), recallPanel('today', 'today’s cards'),
       h('p', { class: 'note hidden-list', text: 'Today’s cards are hidden: ' + (counts || 'none') + '.' }),
-      reminder(date), preparedReminder(), quickQueue()];
+      reminder(date), preparedReminder(), pictureSection(), quickQueue()];
   }
   const out = isToday ? [dateLine(), recallBar('today')] : [];
   let secs = sectionsOf(doc);
@@ -479,7 +482,8 @@ function renderList(path) {
       const main = isToday
         ? h('button', { type: 'button', class: 'primary remember', title: 'Remembered', 'aria-label': 'Remembered', onclick: ev => leave(ev, () => {
           const plan = rememberPlan(engine.doc(CURRENT), engine.doc(PREPARED), sec.name, card, date, target);
-          commit(plan.ops, 'Moved to ' + weekday(date).name + '’s check.' + (plan.refill ? ' Next card added from Preparation.' : ''), plan.undo);
+          const erased = clearPicture(true);   // the picture was for this set of cards
+          commit(plan.ops, 'Moved to ' + weekday(date).name + '’s check.' + (plan.refill ? ' Next card added from Preparation.' : '') + (erased ? ' The picture is cleared.' : ''), plan.undo);
         }) }, '✓')
         : btn('← Today', ev => leave(ev, () => commit(toTodayOp(sec.name, card, date), 'Moved to Today.', moveOp(CURRENT, PREPARED, sec.name, card, {}, i)), 'left'), 'primary');
       const actions = cardButtons(main, card.id, more, {
@@ -498,7 +502,7 @@ function renderList(path) {
       cards,
       adding ? renderEditor() : btn('+ Add', () => startEdit(path, sec.name, null), 'add')));
   }
-  if (isToday) out.push(reminder(date), preparedReminder(), quickQueue());
+  if (isToday) out.push(reminder(date), preparedReminder(), pictureSection(), quickQueue());
   return out;
 }
 // How many days Preparation lasts for an area (P prepared / T a day), shown on Today: "(2.5 days, 250%)"
@@ -1124,6 +1128,7 @@ function renderSettings() {
     captureSettings(),
     timerSettingsView(),
     promptSettings(),
+    imagePromptSettings(),
     h('section', { class: 'sec' }, h('h2', { text: 'Dropbox' }),
       h('p', { text: 'Cards are Markdown files in Dropbox → Apps → WordDrill.' }),
       h('p', { class: 'note', text: n ? plural(n, 'change') + ' not saved to Dropbox yet.' : 'Everything is saved to Dropbox.' }),
@@ -1230,6 +1235,161 @@ function promptSettings() {
       saved != null ? btn('Reset to default', () => { if (confirm('Replace your prompt with the default one?')) save(null); }) : null));
 }
 
+function imagePromptSettings() {
+  const saved = engine.state().imagePrompt ?? null;
+  const t = h('textarea', { class: 'prompt', rows: 9, spellcheck: 'true', 'aria-label': 'Picture prompt' });
+  t.value = imagePromptOf(engine.state());
+  const save = value => commit(stateOp('imagePrompt', value), value == null ? 'Picture prompt reset to the default.' : 'Picture prompt saved.', stateOp('imagePrompt', saved));
+  return h('section', { class: 'sec' }, h('h2', { text: 'Picture prompt' }),
+    h('p', { class: 'note', text: 'Today → Picture → Copy picture prompt copies this text for an AI that makes pictures (e.g. Gemini). {cards} is replaced with today’s cards as one numbered list, in order; without it the list goes at the end. Saved in Dropbox, so all your devices use it.' }),
+    t,
+    h('div', { class: 'row' },
+      btn('Save prompt', () => { const v = t.value.trim(); save(!v || v === DEFAULT_IMAGE_PROMPT.trim() ? null : t.value); }, 'primary'),
+      saved != null ? btn('Reset to default', () => { if (confirm('Replace your picture prompt with the default one?')) save(null); }) : null));
+}
+
+/* ============ Today's picture ============ */
+// One AI-made picture of today's cards (js/picture.js). It is kept in Dropbox as picture/today.<ext>, outside
+// the card files and the op engine, and in this browser's Cache Storage (so it shows offline). Saving or
+// erasing waits in PIC_PENDING until Dropbox has it. ✓ Remembered erases it: it was made for that set of cards.
+const PIC_CACHE = DEMO ? 'wd-picture-demo' : 'wd-picture', PIC_KEY = './__today-picture';
+const PIC_PENDING = DEMO ? 'demo.picturePending' : 'wd.picturePending';
+let pic = null;      // { path, rev, url } on show now
+let picBusy = false;
+const picCache = () => ('caches' in window ? caches.open(PIC_CACHE) : Promise.resolve(null));
+function setPic(blob, path, rev) {
+  if (pic) URL.revokeObjectURL(pic.url);
+  pic = blob ? { path, rev: rev || '', url: URL.createObjectURL(blob) } : null;
+}
+async function cachePic(blob, path, rev) {
+  try {
+    const c = await picCache();
+    if (!c) return;
+    if (blob) await c.put(PIC_KEY, new Response(blob, { headers: { 'Content-Type': blob.type || 'image/png', 'x-path': path, 'x-rev': rev || '' } }));
+    else await c.delete(PIC_KEY);
+  } catch (e) { console.error(e); }
+}
+async function loadPicture() {
+  try {
+    const c = await picCache(), r = c && await c.match(PIC_KEY);
+    if (r) setPic(await r.blob(), r.headers.get('x-path'), r.headers.get('x-rev'));
+  } catch (e) { console.error(e); }
+}
+async function savePicture(file) {
+  const why = pictureProblem(file);
+  if (why) { toast(why, { error: true }); return; }
+  const path = picturePath(file.type);
+  setPic(file, path, '');
+  render();
+  await cachePic(file, path, '');
+  store.set(PIC_PENDING, { upload: path });
+  toast('Picture saved.');
+  syncPicture();
+}
+// silent: no render (the caller renders)
+function clearPicture(silent) {
+  if (!pic) return false;
+  setPic(null);
+  cachePic(null);
+  store.set(PIC_PENDING, { remove: true });
+  if (!silent) render();
+  syncPicture();
+  return true;
+}
+// Sends what waits (an upload or an erase); else takes a newer picture from another device
+async function syncPicture() {
+  if (CAPTURE || picBusy || !dbx.connected() || !navigator.onLine || !dbx.api.putBlob) return;
+  picBusy = true;
+  try {
+    const pending = store.get(PIC_PENDING);
+    const remote = engine.paths(PICTURE_DIR).map(p => ({ path: p, rev: (engine.data.files[p] || {}).remoteRev })).filter(x => x.rev);
+    if (pending && pending.remove) {
+      for (const r of remote) await dbx.api.remove(r.path, r.rev);
+      store.del(PIC_PENDING);
+    } else if (pending && pending.upload) {
+      const c = await picCache(), res = c && await c.match(PIC_KEY);
+      if (res) {
+        const blob = await res.blob(), { rev } = await dbx.api.putBlob(pending.upload, blob);
+        for (const r of remote) if (r.path !== pending.upload) await dbx.api.remove(r.path, r.rev);
+        await cachePic(blob, pending.upload, rev);
+        if (pic && pic.path === pending.upload) pic.rev = rev;
+      }
+      store.del(PIC_PENDING);
+    } else {
+      const r = remote[0];
+      if (!r) { if (pic && pic.rev) { setPic(null); await cachePic(null); backgroundRender(); } }   // erased on another device
+      else if (!pic || pic.rev !== r.rev || pic.path !== r.path) {
+        const got = await dbx.api.getBlob(r.path);
+        if (got) { setPic(got.blob, r.path, got.rev); await cachePic(got.blob, r.path, got.rev); backgroundRender(); }
+      }
+    }
+  } catch (e) { console.error(e); }   // tried again on the next sync
+  picBusy = false;
+}
+function copyImagePrompt() {
+  const secs = sectionsOf(engine.doc(CURRENT)), n = secs.reduce((k, s) => k + s.cards.length, 0);
+  copyText(buildImageText(imagePromptOf(engine.state()), secs)).then(ok => toast(ok
+    ? 'Copied the picture prompt with ' + plural(n, 'card') + '. Paste it into Gemini (or another AI that makes pictures).'
+    : 'Couldn’t copy to the clipboard.', ok ? {} : { error: true }));
+}
+// A picture dragged in: a file (from the computer, or an image dragged from another tab), else its address
+async function dropPicture(dt) {
+  const f = firstImage(dt && dt.files);
+  if (f) { savePicture(f); return; }
+  const url = dt && (dt.getData('text/uri-list') || dt.getData('text/plain') || '').split('\n')[0].trim();
+  if (url && /^(https?:|data:image\/|blob:)/.test(url)) {
+    try {
+      const blob = await (await fetch(url)).blob();
+      if (/^image\//.test(blob.type)) { savePicture(blob); return; }
+    } catch (e) { /* the other site doesn't allow it */ }
+  }
+  toast('Couldn’t take the picture from there. Copy it in that tab (right-click → Copy image), then press Ctrl+V here.', { error: true });
+}
+// 📋 Paste picture (phones; also works on a computer): reads an image from the clipboard (iOS asks with its Paste bubble)
+async function pastePicture() {
+  try {
+    for (const item of await navigator.clipboard.read()) {
+      const type = item.types.find(t => t.startsWith('image/'));
+      if (type) { savePicture(await item.getType(type)); return; }
+    }
+    toast('No picture in the clipboard. In the AI app, long-press the picture → Copy, then try again.');
+  } catch (e) { toast('Couldn’t read the clipboard. In the AI app, long-press the picture → Copy (or Save to Photos, then Choose a file).'); }
+}
+// Full screen: tap the picture to see it bigger (scroll around), tap outside or ✕ (Esc) to close
+function openPicture() {
+  if (!pic) return;
+  const img = h('img', { src: pic.url, alt: 'Today’s picture' });
+  const closeBtn = h('button', { type: 'button', class: 'icon close', 'aria-label': 'Close', text: '✕' });
+  const box = h('div', { class: 'picture-full', role: 'dialog', 'aria-label': 'Today’s picture' }, img, closeBtn);
+  const key = ev => { if (ev.key === 'Escape') close(); };
+  const close = () => { box.remove(); document.removeEventListener('keydown', key); };
+  closeBtn.onclick = ev => { ev.stopPropagation(); close(); };
+  img.onclick = ev => { ev.stopPropagation(); box.classList.toggle('zoom'); };
+  box.onclick = close;
+  document.addEventListener('keydown', key);
+  document.body.append(box);
+}
+function pictureSection() {
+  const file = h('input', { type: 'file', accept: 'image/*', hidden: true, onchange: ev => { const f = ev.target.files[0]; if (f) savePicture(f); ev.target.value = ''; } });
+  const paste = navigator.clipboard && navigator.clipboard.read ? btn('📋 Paste picture', pastePicture) : null;
+  const choose = btn('Choose a file…', () => file.click(), 'link');
+  const gemini = h('a', { class: 'link-out', href: 'https://gemini.google.com/app', target: 'wd-gemini', rel: 'noopener', title: 'Opens Gemini in its own tab (the same one each time)' }, 'Gemini ↗');
+  const sec = h('section', { class: 'sec picture' }, h('h2', { text: 'Picture' }),
+    h('div', { class: 'row' }, btn('🖼 Copy picture prompt', copyImagePrompt, null, 'Today’s cards in a prompt for an AI that makes pictures (Settings → Picture prompt)'), gemini),
+    pic
+      ? [h('button', { type: 'button', class: 'picture-thumb', title: 'Open full screen', onclick: openPicture }, h('img', { src: pic.url, alt: 'Today’s picture' })),
+         h('div', { class: 'row' }, paste, choose, btn('Remove', () => clearPicture(), 'link danger-link')),
+         h('p', { class: 'note', text: 'Tap it for full screen. A new one (drop, paste or choose) replaces it; ✓ Remembered clears it.' })]
+      : h('div', { class: 'picture-drop' },
+          h('p', { class: 'note', text: desktop() ? 'Drag the picture here from the AI’s tab, or copy it there and press Ctrl+V here.' : 'Copy the picture in the AI app (long-press → Copy), then:' }),
+          h('div', { class: 'row' }, paste, choose)),
+    file);
+  sec.addEventListener('dragover', ev => { ev.preventDefault(); sec.classList.add('drag'); });
+  sec.addEventListener('dragleave', ev => { if (!sec.contains(ev.relatedTarget)) sec.classList.remove('drag'); });
+  sec.addEventListener('drop', ev => { ev.preventDefault(); sec.classList.remove('drag'); dropPicture(ev.dataTransfer); });
+  return sec;
+}
+
 /* ============ Rendering ============ */
 function setTab(t) {
   autoSave();
@@ -1328,12 +1488,18 @@ function wire() {
     if (!ev.isTrusted) return;   // not a real tap (a script click)
     if (editing && !(ev.target.closest && ev.target.closest('.editor, .keep-edit button, .keep-edit input, .keep-edit label'))) autoSave();
   }, true);
+  document.addEventListener('paste', ev => {
+    if (CAPTURE || tab !== 'today') return;
+    const f = firstImage(ev.clipboardData && ev.clipboardData.files);
+    if (f) { ev.preventDefault(); savePicture(f); }
+  });
   window.addEventListener('online', sync);
   window.addEventListener('offline', () => updateStatus());
   let day = today();
   setInterval(() => { if (today() !== day) { day = today(); backgroundRender(); } }, 60000);
 }
 function start() {
+  loadPicture().then(() => { if (pic) backgroundRender(); });
   if (editingIn('today')) setListShown('today', true);   // a card was being edited: keep the list open
   show('app');
   render();

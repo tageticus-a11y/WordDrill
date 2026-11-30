@@ -39,6 +39,27 @@ export function checkTypedFor(saved, date) {
 /** Typed entries that have text */
 export const typedTexts = recall => recall.items.map(i => String(i.text || '').trim()).filter(Boolean);
 
+// The picture prompt (Today → Picture → Copy picture prompt): state.json "imagePrompt", null or empty = the default.
+// {cards} is replaced with today's cards as one numbered list in order (all areas), so the scenes follow it.
+export const DEFAULT_IMAGE_PROMPT = `Create one picture that helps me memorize the words and phrases listed below (Armenian, English, Russian).
+- Turn each item into a vivid, concrete scene or object that shows its meaning.
+- Link them into one continuous chain in the given order: each scene grows out of the previous one, intertwined with it, so the whole picture reads from top to bottom or from left to right.
+- Make it memorable: exaggerated, a little funny, bright colours, clear shapes.
+- Put a small number (1, 2, 3…) next to each scene, matching the list. Don't write any other text or letters in the picture.
+
+{cards}`;
+export const imagePromptOf = state => (state && typeof state.imagePrompt === 'string' && state.imagePrompt.trim()) ? state.imagePrompt : DEFAULT_IMAGE_PROMPT;
+/** The picture prompt with today's cards (sections: [{ name, cards: [{ body }] }]) as one numbered list */
+export function buildImageText(prompt, sections) {
+  const items = sections.flatMap(s => s.cards.map(c => plainText(c.body).trim())).filter(Boolean);
+  const list = items.length ? numbered(items) : '(no cards)';
+  let p = String(prompt || '');
+  const has = p.includes('{cards}');
+  p = p.replace(/\{cards\}/g, () => list);
+  if (!has) p += '\n\n' + list;
+  return p.trim() + '\n';
+}
+
 // "1. first line" with the following lines indented under it
 const numbered = texts => texts.map((t, i) => {
   const lines = t.split('\n').map(l => l.trimEnd()).filter(l => l.trim());

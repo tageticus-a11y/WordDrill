@@ -111,6 +111,26 @@ export function createDropbox(store) {
       const j = await r.json();
       return { rev: j.rev };
     },
+    // Today's picture (js/picture.js): a binary file, written over whatever is there, outside the op engine
+    async putBlob(path, blob) {
+      const arg = { path: '/' + path, mode: 'overwrite', autorename: false, mute: true };
+      const r = await authed(t => fetch('https://content.dropboxapi.com/2/files/upload', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer ' + t, 'Content-Type': 'application/octet-stream', 'Dropbox-API-Arg': hdr(arg) },
+        body: blob }));
+      const j = await r.json();
+      return { rev: j.rev };
+    },
+    async getBlob(path) {
+      let r;
+      try {
+        r = await authed(t => fetch('https://content.dropboxapi.com/2/files/download', {
+          method: 'POST', headers: { Authorization: 'Bearer ' + t, 'Dropbox-API-Arg': hdr({ path: '/' + path }) } }));
+      } catch (e) { if (e.notFound) return null; throw e; }
+      let meta = {};
+      try { meta = JSON.parse(r.headers.get('Dropbox-API-Result')) || {}; } catch (e) {}
+      return { blob: await r.blob(), rev: meta.rev || null };
+    },
     // Deletes the file only if it is still at rev (an emptied queue file); already gone counts as done.
     // Any other 409 (e.g. the rev moved on) is treated as a conflict: the engine re-downloads and replays.
     async remove(path, rev) {

@@ -21,6 +21,18 @@ export function createDemoDropbox(store) {
         save(all);
         return { rev: all[path].rev };
       },
+      // pictures are kept as data: URLs (the fake Dropbox lives in localStorage)
+      async putBlob(path, blob) {
+        const url = await new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = rej; r.readAsDataURL(blob); });
+        const all = files();
+        all[path] = { text: url, rev: 'd' + ++n };
+        save(all);
+        return { rev: all[path].rev };
+      },
+      async getBlob(path) {
+        const f = files()[path];
+        return f ? { blob: await (await fetch(f.text)).blob(), rev: f.rev } : null;
+      },
       async remove(path, rev) {
         const all = files(), cur = all[path];
         if (!cur) return;
