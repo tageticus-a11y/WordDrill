@@ -22,7 +22,7 @@ import { PICTURE_DIR, picturePath, pictureProblem, firstImage } from './picture.
 import { DEFAULT_CHECK_PROMPT, promptOf, recallFor, typedTexts, buildCheckText, copyShortcutOf, DEFAULT_COPY_SHORTCUT, checkTypedFor } from './recall.js';
 import { toDom, plainText, toggleWrap, toggleLinePrefix, toggleFence, firstLine, insertTable, insertRule } from './markdown.js';
 
-const APP_VERSION = '40';   // shown in Settings; keep in step with CACHE in sw.js
+const APP_VERSION = '41';   // shown in Settings; keep in step with CACHE in sw.js
 const CORE = [CURRENT, PREPARED, STATE, ...WEEK_FILES];
 const $ = s => document.querySelector(s);
 
@@ -1382,7 +1382,12 @@ function pictureSection(hidden) {
   const file = h('input', { type: 'file', accept: 'image/*', hidden: true, onchange: ev => { const f = ev.target.files[0]; if (f) savePicture(f); ev.target.value = ''; } });
   const paste = navigator.clipboard && navigator.clipboard.read ? btn('📋 Paste picture', pastePicture) : null;
   const choose = btn('Choose a file…', () => file.click(), 'link');
-  const sec = h('section', { class: 'sec picture' }, h('h2', { text: 'Picture' }),
+  // On a wide computer window the picture is a panel at the left edge (CSS); this rolls it away and back
+  const roll = pic && !hidden ? h('button', { type: 'button', class: 'picture-roll', onclick: () => {
+    const r = sec.classList.toggle('rolled'); store.set('wd.pictureRolled', r); rollLabel(r);
+  } }) : null;
+  const rollLabel = r => { if (!roll) return; roll.textContent = r ? '🖼 ›' : '‹'; roll.title = r ? 'Show the picture' : 'Roll the picture away'; roll.setAttribute('aria-label', roll.title); };
+  const sec = h('section', { class: 'sec picture' + (roll && store.get('wd.pictureRolled') === true ? ' rolled' : '') }, roll, h('h2', { text: 'Picture' }),
     h('div', { class: 'row' }, btn('🖼 Copy picture prompt', copyImagePrompt, null, 'Today’s cards in a prompt for an AI that makes pictures (Settings → Picture prompt)')),
     pic && hidden
       ? h('p', { class: 'note', text: 'Today’s picture is saved; it shows with today’s cards. A new one (drop or Ctrl+V here) replaces it.' })
@@ -1394,6 +1399,7 @@ function pictureSection(hidden) {
           h('p', { class: 'note', text: desktop() ? 'Drag the picture here from the AI’s tab, or copy it there and press Ctrl+V here.' : 'Copy the picture in the AI app (long-press → Copy), then:' }),
           h('div', { class: 'row' }, paste, choose)),
     file);
+  rollLabel(sec.classList.contains('rolled'));
   sec.addEventListener('dragover', ev => { ev.preventDefault(); sec.classList.add('drag'); });
   sec.addEventListener('dragleave', ev => { if (!sec.contains(ev.relatedTarget)) sec.classList.remove('drag'); });
   sec.addEventListener('drop', ev => { ev.preventDefault(); sec.classList.remove('drag'); dropPicture(ev.dataTransfer); });

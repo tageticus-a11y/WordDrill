@@ -124,15 +124,19 @@
   button.picture-thumb { display: block; margin-top: 10px; padding: 0; border: 1px solid var(--rule); border-radius: 12px; overflow: hidden; background: none; cursor: zoom-in; max-width: 100%; }
   button.picture-thumb img { display: block; max-width: 100%; max-height: 240px; object-fit: contain; }
   .danger-link { color: var(--alert); }
-  /* A computer with a wide window: the picture is a column on the left of Today's cards (sticky while scrolling) */
-  @media (hover: hover) and (pointer: fine) and (min-width: 1120px) {
-    main:has(.today-split), body:has(.today-split) .top-inner { max-width: 1260px; }
-    .today-split { display: grid; grid-template-columns: minmax(0, 1fr) 728px; gap: 32px; align-items: start; }
-    .today-split .today-cards { grid-column: 2; grid-row: 1; }
-    .today-split .picture { grid-column: 1; grid-row: 1; position: sticky; top: calc(var(--header-h, 110px) + 12px); }
-    .today-split .picture h2 { margin-top: 0; }
-    .today-split button.picture-thumb img { max-height: calc(100vh - var(--header-h, 110px) - 190px); }
+  /* A computer with a wide window: the cards stay in the centre; the picture is an extra panel in the left margin
+     that rolls away to a small tab at the edge (‹) and comes back (🖼 ›) */
+  .picture-roll { display: none; }
+  @media (hover: hover) and (pointer: fine) and (min-width: 1280px) {
+    .today-split .picture { position: fixed; z-index: 4; left: 16px; top: calc(var(--header-h, 110px) + 16px); margin: 0;
+      width: calc((100vw - 760px) / 2 - 56px); transition: transform .35s ease; }
+    .today-split .picture.rolled { transform: translateX(calc(-100% - 16px)); }
+    .today-split .picture h2 { margin-top: 0; padding-right: 44px; }
+    .today-split button.picture-thumb img { max-height: calc(100vh - var(--header-h, 110px) - 200px); }
+    .picture-roll { display: block; position: absolute; top: 0; right: 0; min-width: 36px; padding: 6px 8px; transition: right .35s ease; }
+    .picture.rolled .picture-roll { right: -52px; }
   }
+  @media (prefers-reduced-motion: reduce) { .today-split .picture, .picture-roll { transition: none; } }
   .picture-full { position: fixed; inset: 0; z-index: 1000; background: #000; display: flex; align-items: center; justify-content: center; overflow: auto; -webkit-overflow-scrolling: touch; }
   .picture-full img { max-width: 100%; max-height: 100%; object-fit: contain; cursor: zoom-in; }
   .picture-full.zoom { display: block; }
