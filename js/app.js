@@ -5,7 +5,7 @@ import { createDropbox, AuthError, REDIRECT_URI } from './dropbox.js';
 import { createEngine } from './sync.js';
 import { createDemoDropbox } from './demo.js';
 import { allCards, normalizeBody } from './format.js';
-import { today, weekday, WEEKDAYS, WEEK_FILES, isDue, monthLabel } from './dates.js';
+import { today, weekday, WEEKDAYS, WEEK_FILES, isDue, isOverdue, missedDays, monthLabel } from './dates.js';
 import {
   CURRENT, STATE, PREPARED, addOp, editOp, deleteOp, restoreOp, orderOp, archiveOp, moveOp, stateOp,
   findCard, targetsOf, rememberPlan, toTodayOp, toPreparedOp, preparedShortage, backToTodayOp, sectionOp,
@@ -22,7 +22,7 @@ import { PICTURE_DIR, picturePath, pictureProblem, firstImage } from './picture.
 import { DEFAULT_CHECK_PROMPT, promptOf, recallFor, typedTexts, buildCheckText, copyShortcutOf, DEFAULT_COPY_SHORTCUT, checkTypedFor } from './recall.js';
 import { toDom, plainText, toggleWrap, toggleLinePrefix, toggleFence, firstLine, insertTable, insertRule } from './markdown.js';
 
-const APP_VERSION = '41';   // shown in Settings; keep in step with CACHE in sw.js
+const APP_VERSION = '42';   // shown in Settings; keep in step with CACHE in sw.js
 const CORE = [CURRENT, PREPARED, STATE, ...WEEK_FILES];
 const $ = s => document.querySelector(s);
 
@@ -978,13 +978,15 @@ function openPrepArea(name) {
   prepArea = name; store.set('wd.prepArea', name); menuFor = null;
   render();
 }
-// Cards remembered on this weekday in earlier weeks, waiting for today's check
-const dueToday = date => allCards(engine.doc(weekday(date).file)).filter(c => isDue(c, date)).length;
+// Cards waiting for today's check: remembered on this weekday in earlier weeks, plus cards of other weekdays
+// whose check was missed (remembered a week or more ago), so they don't wait another week
+const missedToday = date => missedDays(date).reduce((n, d) => n + allCards(engine.doc(d.file)).filter(c => isOverdue(c, date)).length, 0);
+const dueToday = date => allCards(engine.doc(weekday(date).file)).filter(c => isDue(c, date)).length + missedToday(date);
 function reminder(date) {
-  const due = dueToday(date);
+  const due = dueToday(date), missed = missedToday(date);
   if (!due) return null;
   return h('div', { class: 'reminder' },
-    h('span', { text: 'Weekly check for ' + weekday(date).name + ': ' + plural(due, 'card') + ' to check.' }),
+    h('span', { text: 'Weekly check for ' + weekday(date).name + ': ' + plural(due, 'card') + ' to check' + (missed ? ', ' + missed + ' of them from missed days.' : '.') }),
     btn('Open weekly check', () => { checkDay = null; setTab('check'); }, 'primary'));
 }
 
@@ -1014,7 +1016,7 @@ function checkBox(card, reveal) {
 }
 const checkedDay = () => checkDay ? WEEKDAYS[checkDay - 1] : weekday(today());
 // Sections of a weekday file with only the cards due on date
-const dueSections = (day, date) => sectionsOf(engine.doc(day.file)).map(sec => ({ name: sec.name, cards: sec.cards.filter(c => isDue(c, date)) }));
+const dueSections = (day, date, due = isDue) => sectionsOf(engine.doc(day.file)).map(sec => ({ name: sec.name, cards: sec.cards.filter(c => due(c, date)) }));
 function renderCheck() {
   const date = today(), todayDay = weekday(date);
   const day = checkedDay();
@@ -1022,53 +1024,19 @@ function renderCheck() {
   const select = h('select', { 'aria-label': 'Day', onchange: ev => { checkDay = +ev.target.value === todayDay.n ? null : +ev.target.value; render(); } },
     WEEKDAYS.map(d => h('option', { value: d.n, selected: d.n === day.n }, d.name + (d.n === todayDay.n ? ' (today)' : ''))));
   const out = [h('div', { class: 'bar' }, h('label', { text: 'Cards remembered on' }), select)];
-  const dueSecs = dueSections(day, date).filter(s => s.cards.length);
-  const shown = dueSecs.reduce((n, s) => n + s.cards.length, 0);
-  const later = allCards(doc).length - shown;
-  for (const { name, cards: due } of dueSecs) {
-    const sec = sectionsOf(doc).find(s => s.name === name);
-    out.push(h('section', { class: 'sec' },
-      h('h2', {}, sec.name, h('span', { class: 'count', text: String(due.length) })),
-      due.map(card => {
-        const i = sec.cards.indexOf(card);
-        // Collapsed first: only the first line, so the answer can't be peeked at, and a box to type what you remember
-        if (!revealed.has(card.id) && !(editing && editing.id === card.id)) {
-          const reveal = () => { revealed.add(card.id); render(); };
-          const line = h('div', { class: 'md' });
-          line.append(toDom(firstLine(card.body)));
-          line.addEventListener('click', reveal);
-          return h('article', { class: 'card collapsed', 'data-id': card.id }, line,
-            h('div', { class: 'typed check-typed' }, checkBox(card, reveal)),
-            h('div', { class: 'actions' }, btn('Show answer', reveal, 'primary', 'Show answer (Ctrl+Enter in the box)')));
-        }
-        return cardView(card, {
-          path: day.file, section: sec.name, typed: typedFor(card.id).trim(),
-          meta: card.meta.moved ? 'Remembered ' + shortDate(card.meta.moved) : null,
-          actions: [
-            btn('✓ Still know', ev => leave(ev, () => {
-              const op = archiveOp(day.file, sec.name, card, date, sectionKey(sec.name, sectionsList(engine.state())));
-              commit(op, 'Archived.', moveOp(op.to, day.file, sec.name, card, {}, i));
-            }), 'primary'),
-            btn('✗ Forgot', ev => {
-              // Back into its area's queue, after the first cards (soon); a heading that isn't an area: removed, text copied
-              const area = sectionsList(engine.state()).find(a => a.name === sec.name);
-              if (!area) {
-                if (navigator.clipboard) navigator.clipboard.writeText(card.body).catch(() => {});   // inside the tap (iOS)
-                leave(ev, () => commit(deleteOp(day.file, card.id), 'Removed. The text is copied.', restoreOp(day.file, sec.name, card, i)));
-                return;
-              }
-              leave(ev, () => forgotTarget(area).then(t => {
-                const plan = forgotPlan(day.file, sec.name, card, i, t, date);
-                commit(plan.ops, plan.message, plan.undo);
-              }, e => { handleErr(e); render(); }));
-            }, null, 'Back where it comes up again in about ' + soonDaysOf(engine.state(), (sectionsList(engine.state()).find(a => a.name === sec.name) || {}).key) + ' days'),
-            btn('⋯', () => { menuFor = menuFor === card.id ? null : card.id; render(); }, 'icon' + (menuFor === card.id ? ' on' : ''), 'More actions'),
-            menuFor === card.id ? h('span', { class: 'more' }, sectionPicker(day.file, sec.name, card, i),
-              (n => mergeButton(day.file, sec.name, card, n, sec.cards.indexOf(n)))(due[due.indexOf(card) + 1])) : null
-          ].filter(Boolean)
-        });
-      })));
+  // The chosen day's cards; on today's view also the cards of days whose check was missed (most recent day first)
+  const groups = [{ day, secs: dueSections(day, date) }];
+  if (!checkDay) for (const d of missedDays(date)) groups.push({ day: d, missed: true, secs: dueSections(d, date, isOverdue) });
+  let shown = 0;
+  for (const g of groups) {
+    const secs = g.secs.filter(s => s.cards.length);
+    if (!secs.length) continue;
+    const n = secs.reduce((k, s) => k + s.cards.length, 0);
+    shown += n;
+    if (g.missed) out.push(h('p', { class: 'missed-day', text: 'Missed check: ' + g.day.name + ' · ' + plural(n, 'card') }));
+    for (const { name, cards: due } of secs) out.push(dueSection(g.day.file, name, due, date));
   }
+  const later = allCards(doc).filter(c => !isDue(c, date)).length;
   if (!shown) out.push(h('p', { class: 'empty', text: 'Nothing to check for ' + day.name + '.' }));
   else out.splice(1, 0, h('p', { class: 'note', text: 'Type what you remember under a card, then tap Show answer to compare it side by side. What you type stays on this device, for today.' }));
   if (later) {
@@ -1089,6 +1057,51 @@ function renderCheck() {
     }
   }
   return out;
+}
+// One area's due cards of a weekday file (file): collapsed with a typing box, then Still know / Forgot
+function dueSection(file, name, due, date) {
+    const sec = sectionsOf(engine.doc(file)).find(s => s.name === name);
+    return h('section', { class: 'sec' },
+      h('h2', {}, sec.name, h('span', { class: 'count', text: String(due.length) })),
+      due.map(card => {
+        const i = sec.cards.indexOf(card);
+        // Collapsed first: only the first line, so the answer can't be peeked at, and a box to type what you remember
+        if (!revealed.has(card.id) && !(editing && editing.id === card.id)) {
+          const reveal = () => { revealed.add(card.id); render(); };
+          const line = h('div', { class: 'md' });
+          line.append(toDom(firstLine(card.body)));
+          line.addEventListener('click', reveal);
+          return h('article', { class: 'card collapsed', 'data-id': card.id }, line,
+            h('div', { class: 'typed check-typed' }, checkBox(card, reveal)),
+            h('div', { class: 'actions' }, btn('Show answer', reveal, 'primary', 'Show answer (Ctrl+Enter in the box)')));
+        }
+        return cardView(card, {
+          path: file, section: sec.name, typed: typedFor(card.id).trim(),
+          meta: card.meta.moved ? 'Remembered ' + shortDate(card.meta.moved) : null,
+          actions: [
+            btn('✓ Still know', ev => leave(ev, () => {
+              const op = archiveOp(file, sec.name, card, date, sectionKey(sec.name, sectionsList(engine.state())));
+              commit(op, 'Archived.', moveOp(op.to, file, sec.name, card, {}, i));
+            }), 'primary'),
+            btn('✗ Forgot', ev => {
+              // Back into its area's queue, after the first cards (soon); a heading that isn't an area: removed, text copied
+              const area = sectionsList(engine.state()).find(a => a.name === sec.name);
+              if (!area) {
+                if (navigator.clipboard) navigator.clipboard.writeText(card.body).catch(() => {});   // inside the tap (iOS)
+                leave(ev, () => commit(deleteOp(file, card.id), 'Removed. The text is copied.', restoreOp(file, sec.name, card, i)));
+                return;
+              }
+              leave(ev, () => forgotTarget(area).then(t => {
+                const plan = forgotPlan(file, sec.name, card, i, t, date);
+                commit(plan.ops, plan.message, plan.undo);
+              }, e => { handleErr(e); render(); }));
+            }, null, 'Back where it comes up again in about ' + soonDaysOf(engine.state(), (sectionsList(engine.state()).find(a => a.name === sec.name) || {}).key) + ' days'),
+            btn('⋯', () => { menuFor = menuFor === card.id ? null : card.id; render(); }, 'icon' + (menuFor === card.id ? ' on' : ''), 'More actions'),
+            menuFor === card.id ? h('span', { class: 'more' }, sectionPicker(file, sec.name, card, i),
+              (n => mergeButton(file, sec.name, card, n, sec.cards.indexOf(n)))(due[due.indexOf(card) + 1])) : null
+          ].filter(Boolean)
+        });
+      }));
 }
 
 /* ============ Archive ============ */

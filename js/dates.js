@@ -22,6 +22,16 @@ export const weekFile = date => weekday(date).file;
 /** A card in a weekday file is due for the check unless it was moved there today (or later) */
 export const isDue = (card, date) => !(card.meta && card.meta.moved && card.meta.moved >= date);
 
+/** date plus n days (n may be negative), as a local date */
+export function addDays(date, n) {
+  const [y, m, d] = date.split('-').map(Number);
+  return today(new Date(y, m - 1, d + n));
+}
+/** A card in another weekday's file whose check day has passed: remembered a week or more ago (a missed check) */
+export const isOverdue = (card, date) => !!(card.meta && card.meta.moved && card.meta.moved <= addDays(date, -7));
+/** The other weekdays, most recent first: yesterday, the day before … six days ago */
+export const missedDays = date => [1, 2, 3, 4, 5, 6].map(k => weekday(addDays(date, -k)));
+
 export const monthOf = date => date.slice(0, 7);
 export const archiveFile = (sectionKey, date) => 'archive/' + sectionKey + '/' + monthOf(date) + '.md';
 

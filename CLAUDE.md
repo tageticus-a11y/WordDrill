@@ -76,6 +76,7 @@ A personal PWA for memorizing words, used in desktop Chrome and as an iPhone Hom
 - **Prepared warnings:**
   - When a section of Prepared holds fewer cards than its target (`preparedShortage`), the Prepared tab gets a red dot and Today shows a "Preparation is running low" banner.
   - When a section is completely empty, the Prepared tab also blinks three times (when that happens or the app opens), not constantly.
+- **Missed checks** (v42; `isOverdue` / `missedDays` / `addDays` in dates.js, `dueSection` in app.js): today's view of the Weekly check (picker on today) also lists, below today's cards, the cards of other weekday files whose check day has passed (`moved` a week or more ago), under "Missed check: <day> · N cards", most recent day first; Still know / Forgot act on their own file. A card without `moved` comes up only on its own day. The reminder banner and the tab dot count them too ("…, N of them from missed days"). Before v42 a skipped check waited a whole week.
 - **Weekly check:** on the same weekday a week later, each card that is due starts **collapsed**: only its first line shows, so the answer can't be peeked at. "Show answer" (or a tap) reveals it. Then the card gets one of two answers:
   - **Still know** → archive.
   - **Forgot** → back where it comes up in about the area's soon days: into Preparation or the queue (see Soon = days; `forgotPlan`: a move, target first; `moved` dropped, `forgot=date` added; Undo). A card under a heading that isn't an area is still deleted and its text copied.
@@ -83,7 +84,7 @@ A personal PWA for memorizing words, used in desktop Chrome and as an iPhone Hom
 - **Card buttons** (`cardButtons` in app.js; Today, Preparation, Queue): on a computer (`(hover: hover) and (pointer: fine)`) ↑ ↓ stay in the row after ✎ Edit and Delete sits at the right end; the rest is under ⋯. On a phone (touch) ↑ ↓ and Delete are under ⋯ too, as before (the row is narrow).
 - **Wrong section:** "Move to…" in the ⋯ menu (Today, Prepared, Weekly check) moves a card to another section of the same file.
 - **Remembered by mistake:** in Weekly check, the note "N cards remembered today" has Show/Hide. The list it opens offers "← Back to Today" (`backToTodayOp` drops the `moved` date).
-- **Weekly check reminder:** a red dot on the tab and a banner on Today (above the Prepared one) whenever today's weekday file has cards from earlier weeks (`dueToday`). The check is done when none are left. There is no "Mark done" button any more; an old `weekCheckDone` in `state.json` is ignored and kept.
+- **Weekly check reminder:** a red dot on the tab and a banner on Today (above the Prepared one) whenever today's weekday file has cards from earlier weeks, or another weekday file has missed ones (`dueToday`, `missedToday`). The check is done when none are left. There is no "Mark done" button any more; an old `weekCheckDone` in `state.json` is ignored and kept.
 
 ## Data layout in Dropbox (paths are lowercase, relative to the app folder)
 ```
