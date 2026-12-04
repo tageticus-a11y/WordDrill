@@ -10,7 +10,7 @@ import {
   CURRENT, STATE, PREPARED, addOp, editOp, deleteOp, restoreOp, orderOp, archiveOp, moveOp, stateOp,
   findCard, targetsOf, rememberPlan, toTodayOp, toPreparedOp, preparedShortage, backToTodayOp, sectionOp,
   sectionsList, activeSections, sectionKey, addSectionPlan, renameSectionPlan, removeSectionPlan, moveSectionPlan,
-  splitPlan, splitAllPlan, splitParts, coverage, coverageText, minCoverage, daysText, mergePlan, queueAddOp, queueToPreparedPlan, queueToEndPlan, forgotPlan
+  splitPlan, splitAllPlan, splitParts, coverage, coverageText, minCoverage, daysText, mergePlan, queueAddOp, queueToPreparedPlan, queueToEndPlan, toTopPlan, forgotPlan
 } from './ops.js';
 import { queueSettings, queueFiles, isQueueFile, queueNumber, queuePath, appendTarget, soonTarget, QUEUE_SECTION, soonDaysOf, soonPlace, clampDays } from './queue.js';
 import { createVersions } from './versions.js';
@@ -22,7 +22,7 @@ import { PICTURE_DIR, picturePath, pictureProblem, firstImage } from './picture.
 import { DEFAULT_CHECK_PROMPT, promptOf, recallFor, typedTexts, buildCheckText, copyShortcutOf, DEFAULT_COPY_SHORTCUT, checkTypedFor } from './recall.js';
 import { toDom, plainText, toggleWrap, toggleLinePrefix, toggleFence, firstLine, insertTable, insertRule } from './markdown.js';
 
-const APP_VERSION = '42';   // shown in Settings; keep in step with CACHE in sw.js
+const APP_VERSION = '43';   // shown in Settings; keep in step with CACHE in sw.js
 const CORE = [CURRENT, PREPARED, STATE, ...WEEK_FILES];
 const $ = s => document.querySelector(s);
 
@@ -223,7 +223,7 @@ function saveDraft() {
 }
 function startEdit(path, section, card, index) {
   if (editing) {
-    if (editing.id === (card && card.id) && editing.path === path) return;
+    if (editing.id === (card && card.id) && editing.path === path && (card || editing.index === index)) return;
     autoSave();
   }
   editing = { path, section, id: card ? card.id : null, index, text: card ? card.body : '' };
@@ -246,7 +246,7 @@ function saveEdit() {
     closeEditor();
     if (isQueueFile(e.path)) {
       commit(queueAddOp({ path: e.path, index: e.index }, text, today()), 'Added to the ' + queueName(e.path) + ': file ' + queueNumber(e.path) + ', card ' + ((e.index || 0) + 1) + '.');
-    } else commit(addOp(e.path, e.section, text, today()));
+    } else commit(e.index != null ? { ...addOp(e.path, e.section, text, today()), index: e.index } : addOp(e.path, e.section, text, today()));
     return;
   }
   const f = findCard(engine.doc(e.path), e.id);
@@ -297,15 +297,18 @@ function renderEditor() {
   });
   requestAnimationFrame(grow);
   // Split into many cards: at the --- lines (the ― button marks the places), or every line its own card
-  const many = mode => h('button', { type: 'button', class: 'split', onmousedown: ev => ev.preventDefault(), onclick: () => splitAllEdit(mode),
+  const many = (mode, short) => h('button', { type: 'button', class: 'split', onmousedown: ev => ev.preventDefault(), onclick: () => splitAllEdit(mode),
     title: mode === 'marks' ? 'Split the card at every ― line (--- on a line of its own)' : 'Every non-empty line becomes a card of its own' },
-    (e.id ? '✂ ' : '✂ Save ') + (mode === 'marks' ? 'at ― lines' : 'line by line').replace(/^./, c => e.id ? c.toUpperCase() : c));
-  const atMarks = many('marks'), byLine = many('lines');
+    short ? (e.id ? '✂ ' : '✂ Save ') + (mode === 'marks' ? 'at ―' : 'by line')
+      : (e.id ? '✂ ' : '✂ Save ') + (mode === 'marks' ? 'at ― lines' : 'line by line').replace(/^./, c => e.id ? c.toUpperCase() : c));
+  const atMarks = [many('marks'), many('marks', true)], byLine = [many('lines'), many('lines', true)];
   const splitButtons = () => {
     // always shown (so they can be found), dimmed while there is nothing to split; a tap then explains
-    atMarks.classList.toggle('idle', splitParts(t.value, 'marks').length < 2);
-    byLine.classList.toggle('idle', splitParts(t.value, 'lines').length < 2);
+    atMarks.forEach(b => b.classList.toggle('idle', splitParts(t.value, 'marks').length < 2));
+    byLine.forEach(b => b.classList.toggle('idle', splitParts(t.value, 'lines').length < 2));
   };
+  const splitHere = short => e.id ? h('button', { type: 'button', class: 'split', title: 'Split the card at the cursor: the text after it becomes a new card below',
+    onmousedown: ev => ev.preventDefault(), onclick: () => splitEdit(t.selectionStart) }, short ? '✂ Here' : '✂ Split here') : null;
   splitButtons();
   // Toolbar buttons keep the focus (and the selection) in the text box
   const tool = (label, title, fn, cls) => h('button', { type: 'button', class: 'tool ' + (cls || ''), title, 'aria-label': title,
@@ -330,6 +333,9 @@ function renderEditor() {
       keepScroll(() => { t.value = v.text; e.text = v.text; saveDraft(); grow(); t.focus({ preventScroll: true }); });
     }, 'version')));
   return h('div', { class: 'editor' },
+    // the same buttons as below, smaller, so a long card needn't be scrolled to its end (not on the capture pages)
+    CAPTURE ? null : h('div', { class: 'row editor-top' }, keep('Save', saveEdit, 'primary'), keep('Cancel', cancelEdit),
+      h('span', { class: 'splits' }, splitHere(true), atMarks[1], byLine[1])),
     h('div', { class: 'toolbar' },
       tool('B', 'Bold (Ctrl+B)', () => wrap('**'), 'b'), tool('I', 'Italic (Ctrl+I)', () => wrap('*'), 'i'),
       tool('U', 'Underline (Ctrl+U): ~text~', () => wrap('~'), 'u'),
@@ -341,9 +347,7 @@ function renderEditor() {
     t,
     list,
     h('div', { class: 'row' }, keep('Save', saveEdit, 'primary'), paste, keep('Cancel', cancelEdit),
-      h('span', { class: 'splits' }, e.id ? h('button', { type: 'button', class: 'split', title: 'Split the card at the cursor: the text after it becomes a new card below',
-        onmousedown: ev => ev.preventDefault(), onclick: () => splitEdit(t.selectionStart) }, '✂ Split here') : null,
-      atMarks, byLine)));
+      h('span', { class: 'splits' }, splitHere(), atMarks[0], byLine[0])));
 }
 // Splits the text being edited into many cards (mode: 'marks' or 'lines', see splitParts). A saved card keeps the
 // first part and the others go right below it; a new card is saved as that many cards.
@@ -355,7 +359,8 @@ function splitAllEdit(mode) {
   if (!e.id) {
     closeEditor();
     const date = today(), queue = isQueueFile(e.path);
-    const ops = parts.map((body, j) => queue ? queueAddOp({ path: e.path, index: (e.index || 0) + j }, body, date) : addOp(e.path, e.section, body, date));
+    const ops = parts.map((body, j) => queue ? queueAddOp({ path: e.path, index: (e.index || 0) + j }, body, date)
+      : e.index != null ? { ...addOp(e.path, e.section, body, date), index: e.index + j } : addOp(e.path, e.section, body, date));
     commit(ops, 'Added ' + parts.length + ' cards' + (queue ? ' to the ' + queueName(e.path) + ': file ' + queueNumber(e.path) + (e.index < 1e9 ? ', from card ' + ((e.index || 0) + 1) : '') : '') + '.',
       ops.map(o => deleteOp(o.path, o.card.id)));
     return;
@@ -483,24 +488,27 @@ function renderList(path) {
         ? h('button', { type: 'button', class: 'primary remember', title: 'Remembered', 'aria-label': 'Remembered', onclick: ev => leave(ev, () => {
           const plan = rememberPlan(engine.doc(CURRENT), engine.doc(PREPARED), sec.name, card, date, target);
           const erased = clearPicture(true);   // the picture was for this set of cards
-          commit(plan.ops, 'Moved to ' + weekday(date).name + '’s check.' + (plan.refill ? ' Next card added from Preparation.' : '') + (erased ? ' The picture is cleared.' : ''), plan.undo);
+          commit(plan.ops, 'Moved to ' + weekday(date).name + '’s check.' + (plan.refills.length > 1 ? ' ' + plan.refills.length + ' next cards added from Preparation.' : plan.refill ? ' Next card added from Preparation.' : '') + (erased ? ' The picture is cleared.' : ''), plan.undo);
         }) }, '✓')
         : btn('← Today', ev => leave(ev, () => commit(toTodayOp(sec.name, card, date), 'Moved to Today.', moveOp(CURRENT, PREPARED, sec.name, card, {}, i)), 'left'), 'primary');
       const actions = cardButtons(main, card.id, more, {
         up: i > 0 && (() => swap(i - 1)), down: i < sec.cards.length - 1 && (() => swap(i + 1)),
         del: () => commit(deleteOp(path, card.id), 'Card deleted.', restoreOp(path, sec.name, card, i)),
         rest: [sectionPicker(path, sec.name, card, i), mergeButton(path, sec.name, card, sec.cards[i + 1], i + 1),
-          isToday ? btn('Preparation →', ev => leave(ev, () => { menuFor = null; commit(toPreparedOp(sec.name, card), 'Moved back to the top of Preparation.', moveOp(PREPARED, CURRENT, sec.name, card, {}, i)); })) : null]
+          isToday ? btn('Preparation →', ev => leave(ev, () => { menuFor = null; commit(toPreparedOp(sec.name, card), 'Moved back to the top of Preparation.', moveOp(PREPARED, CURRENT, sec.name, card, {}, i)); }))
+            : i > 0 ? btn('To the top', () => { menuFor = null; const p = toTopPlan(engine.doc(path), path, sec.name, card, i); commit(p.ops, p.message, p.undo); }) : null]
       });
       return cardView(card, { path, section: sec.name, actions });
     });
     const adding = editing && editing.path === path && !editing.id && editing.section === sec.name;
+    const addingTop = adding && editing.index === 0;   // Preparation → + Add to the top
     const low = !isToday && target > 0 && sec.cards.length < target;
     out.push(h('section', { class: 'sec' },
       isToday ? h('h2', {}, sec.name, h('span', { class: 'count', text: sec.cards.length + ' / ' + target }), coverView(sec.name, target))
         : low ? h('p', { class: 'low', text: (sec.cards.length ? 'Less than a day’s ' + target + ': not enough for tomorrow.' : 'Empty: nothing for tomorrow.') }) : null,
+      isToday ? null : addingTop ? renderEditor() : btn('+ Add to the top', () => startEdit(path, sec.name, null, 0), 'add add-top'),
       cards,
-      adding ? renderEditor() : btn('+ Add', () => startEdit(path, sec.name, null), 'add')));
+      adding && !addingTop ? renderEditor() : btn(isToday ? '+ Add' : '+ Add to the end', () => startEdit(path, sec.name, null), 'add')));
   }
   if (isToday) {
     // With a picture, cards and picture share a .today-split: on a wide computer window (CSS) the picture is a
@@ -700,12 +708,16 @@ const perDayOf = area => (area ? targetsOf(engine.state())[area.name] : 0) || 0;
 async function queueTarget(key, soon, days) {
   const paths = queuePaths(key), set = queueSettings(engine.state()), files = [];
   let skip = 0;
-  if (soon) {
+  if (soon === true) {
     const area = sectionsList(engine.state()).find(a => a.key === key);
     days = days || soonDaysOf(engine.state(), key);
     skip = soonPlace(days, perDayOf(area), area ? preparedCount(area.name) : 0).skip;
   }
   try {
+    if (soon === 'top') {
+      if (paths.length) await engine.load(paths[0]);
+      return { path: paths[0] || queuePath(key, 1), index: 0 };
+    }
     if (soon) {
       let seen = 0;
       for (const p of paths) {
@@ -906,11 +918,11 @@ function renderQueue(area) {
   // a file just emptied is deleted on the next flush: not shown meanwhile
   const key = area.key, paths = queuePaths(key).filter(p => !engine.isLoaded(p) || queueCount(p) > 0), set = queueSettings(engine.state());
   const adding = editing && !editing.id && isQueueFile(editing.path) && editing.path.split('/')[1] === key;
-  const addBtn = soon => btn(soon ? '+ Add soon' : '+ Add to the end', () => { autoSave(); openQueueNote(key, soon); },
-    'add', soon ? 'Comes up in about ' + soonDaysOf(engine.state(), key) + ' days (Settings → Queue)' : 'At the end of the queue');
+  const addBtn = soon => btn(soon === 'top' ? '+ To the top' : soon ? '+ Soon' : '+ To the end', () => { autoSave(); openQueueNote(key, soon); },
+    'add', soon === 'top' ? 'At the front of the queue, before every other note' : soon ? 'Comes up in about ' + soonDaysOf(engine.state(), key) + ' days (Settings → Queue)' : 'At the end of the queue');
   const out = [h('p', { class: 'date', text: 'Notes waiting to become cards, front first. ↑ Prepared puts one at the end of Prepared.' })];
   if (adding) out.push(h('div', { class: 'keep-edit' }, queueNoteLine(editing, area.name, d => openQueueNote(key, true, d))), manyHint(), renderEditor());
-  else out.push(h('div', { class: 'row queue-add' }, addBtn(true), addBtn(false)));
+  else out.push(h('div', { class: 'row queue-add' }, addBtn('top'), addBtn(true), addBtn(false)));
   if (!paths.length) { out.push(h('p', { class: 'empty', text: 'The ' + area.name + ' queue is empty.' })); return out; }
   let p = queueAt[key];
   if (!paths.includes(p)) p = queueAt[key] = paths[0];
@@ -937,6 +949,7 @@ function renderQueue(area) {
         up: i > 0 && (() => swap(i - 1)), down: i < sec.cards.length - 1 && (() => swap(i + 1)),
         del: () => commit(deleteOp(p, card.id), 'Card deleted.', restoreOp(p, sec.name, card, i)),
         rest: [mergeButton(p, sec.name, card, sec.cards[i + 1], i + 1),
+          at > 0 || i > 0 ? btn('To the front of the queue', ev => leave(ev, () => { menuFor = null; run(toTopPlan(engine.doc(p), p, sec.name, card, i, paths[0])); })) : null,
           btn('To the end of the queue', ev => leave(ev, () => {
             menuFor = null;
             return queueTarget(key, false).then(t => run(queueToEndPlan(engine.doc(p), p, card, i, t)), e => { handleErr(e); render(); });

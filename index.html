@@ -176,6 +176,12 @@
   .area-name { flex: 1; min-width: 0; background: var(--surface); color: inherit; border: 1px solid var(--rule); border-radius: 8px; padding: 6px 8px; font: inherit; font-size: 16px; }
   .add-area { margin-top: 12px; }
   .editor .row .split.idle { opacity: .5; }
+  /* The same buttons above the toolbar, smaller, on one line where possible */
+  .editor .editor-top { margin: 0 0 6px; gap: 6px; flex-wrap: wrap; }
+  .editor .editor-top button { padding: 4px 9px; font-size: 13px; min-height: 0; }
+  .editor .editor-top .splits { gap: 6px; }
+  .queue-add .add { white-space: nowrap; }
+  button.add.add-top { margin-bottom: 10px; }
   .editor .row .splits { margin-left: auto; display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
   .card { background: var(--surface); border: 1px solid var(--rule); border-radius: 12px; padding: 10px 14px; margin: 0 0 10px; }
   .md p { margin: 0 0 8px; }

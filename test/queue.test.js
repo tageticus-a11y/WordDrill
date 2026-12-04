@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { queueSettings, queuePath, isQueueFile, queueFiles, nextQueuePath, appendTarget, soonTarget, filesForSoon, splitBlocks, chunk, soonDaysOf, soonPlace, clampDays, DEFAULT_SOON_DAYS } from '../js/queue.js';
+import { QUEUE_SECTION, queueSettings, queuePath, isQueueFile, queueFiles, nextQueuePath, appendTarget, soonTarget, filesForSoon, splitBlocks, chunk, soonDaysOf, soonPlace, clampDays, DEFAULT_SOON_DAYS } from '../js/queue.js';
 import { parseDoc, serializeDoc, allCards, hashId } from '../js/format.js';
-import { applyOp, opTargets, PREPARED, queueAddOp, queueToPreparedPlan, queueToEndPlan, forgotPlan, removeSectionPlan } from '../js/ops.js';
+import { applyOp, opTargets, PREPARED, queueAddOp, queueToPreparedPlan, queueToEndPlan, toTopPlan, forgotPlan, removeSectionPlan } from '../js/ops.js';
 
 const P = n => queuePath('english', n);
 const files = (...counts) => counts.map((count, i) => ({ path: P(i + 1), count }));
@@ -95,6 +95,30 @@ test('queue plans: add soon / end, to Preparation (bottom), to the end, with Und
   const same = queueToEndPlan(two[P(2)], P(2), d, 0, { path: P(2), index: 2 });
   assert.equal(idsOf(apply(same.ops, { ...two })[P(2)]).at(-1), 'd');
   assert.deepEqual(idsOf(apply(same.undo, apply(same.ops, { ...two }))[P(2)]), idsOf(two[P(2)]));
+});
+
+test('to the top: Preparation (order), the front of the queue (same file: order; another file: a move to index 0); Undo', () => {
+  const prep = parseDoc('## English\n<!-- card id=p -->\np\n<!-- card id=q -->\nq\n<!-- card id=r -->\nr\n');
+  const r = allCards(prep)[2];
+  const top = toTopPlan(prep, PREPARED, 'English', r, 2);
+  let after = apply(top.ops, { [PREPARED]: prep });
+  assert.deepEqual(idsOf(after[PREPARED]), ['r', 'p', 'q']);
+  assert.deepEqual(apply(top.ops, { ...after }), after);   // idempotent
+  assert.deepEqual(idsOf(apply(top.undo, after)[PREPARED]), ['p', 'q', 'r']);
+  // the queue: from file 2 to the front of file 1
+  const docs = { [P(1)]: qDoc('a', 'b'), [P(2)]: qDoc('c', 'd') };
+  const d = allCards(docs[P(2)])[1];
+  const front = toTopPlan(docs[P(2)], P(2), QUEUE_SECTION, d, 1, P(1));
+  assert.deepEqual(opTargets(front.ops[0]), [P(1), P(2)]);   // the target first: never lost
+  after = apply(front.ops, { ...docs });
+  assert.deepEqual(idsOf(after[P(1)]), ['d', 'a', 'b']);
+  assert.deepEqual(idsOf(after[P(2)]), ['c']);
+  const back = apply(front.undo, after);
+  assert.deepEqual(idsOf(back[P(1)]), ['a', 'b']);
+  assert.deepEqual(idsOf(back[P(2)]), ['c', 'd']);
+  // already in the first file
+  const b = allCards(docs[P(1)])[1];
+  assert.deepEqual(idsOf(apply(toTopPlan(docs[P(1)], P(1), QUEUE_SECTION, b, 1, P(1)).ops, { ...docs })[P(1)]), ['b', 'a']);
 });
 
 test('Forgot: weekday file → queue at the soon place, moved date dropped; interrupted keeps the card; Undo', () => {

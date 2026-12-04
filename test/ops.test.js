@@ -134,6 +134,24 @@ test('remember refills from the top of Prepared when Today drops below the targe
   assert.equal(total(back), total(files));
 });
 
+test('remember fills a section that was already short (a card moved away) up to its target, in order; Undo', () => {
+  const files = { [CURRENT]: cur(), [PREPARED]: prep() };
+  const card = allCards(files[CURRENT])[0];   // a — Armenian has a, b; target 3, so it is short by one already
+  const plan = rememberPlan(files[CURRENT], files[PREPARED], 'Armenian', card, '2026-11-12', 3);
+  assert.deepEqual(plan.refills.map(c => c.id), ['p1', 'p2']);
+  const after = run(plan.ops, files);
+  assert.deepEqual(after[CURRENT].sections[0].cards.map(c => c.id), ['b', 'p1', 'p2']);
+  assert.deepEqual(ids(after[PREPARED]), ['pg']);
+  assert.equal(total(after), total(files));
+  // replaying every op again changes nothing (idempotent)
+  assert.deepEqual(run(plan.ops, after), after);
+  const back = run(plan.undo, after);
+  assert.deepEqual(back[CURRENT].sections[0].cards.map(c => c.id), ['a', 'b']);
+  assert.deepEqual(ids(back[PREPARED]), ['p1', 'p2', 'pg']);
+  // Preparation holds fewer than missing: takes what there is
+  assert.deepEqual(rememberPlan(files[CURRENT], files[PREPARED], 'Armenian', card, '2026-11-12', 5).refills.map(c => c.id), ['p1', 'p2']);
+});
+
 test('no refill when Today still meets the target, or Prepared is empty', () => {
   const three = applyOp(addOp(CURRENT, 'Armenian', 'third', '2026-11-12'), CURRENT, cur());
   const card = allCards(three)[0];

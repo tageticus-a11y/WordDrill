@@ -248,14 +248,14 @@ export function rememberPlan(current, prepared, section, card, date, target) {
   const index = cards.findIndex(c => c.id === card.id);
   const ops = [rememberOp(section, card, date)];
   const undo = [];
-  const next = cardsIn(prepared, section)[0];
-  const refill = next && cards.length - 1 < target ? next : null;
-  if (refill) {
-    ops.push(toTodayOp(section, refill, date));
-    undo.push(moveOp(CURRENT, PREPARED, section, refill, {}, 0));
-  }
+  // Fill the section up to its target from the top of Preparation (it can be short by more than one card,
+  // e.g. after a card was moved to another section), in order; Undo puts them back at the top, in order
+  const refills = cardsIn(prepared, section).slice(0, Math.max(0, target - (cards.length - 1)));
+  refills.forEach(r => ops.push(toTodayOp(section, r, date)));
+  refills.forEach((r, k) => undo.push(moveOp(CURRENT, PREPARED, section, r, {}, k)));
+  const refill = refills[0] || null;
   undo.push(moveOp(weekFile(date), CURRENT, section, card, {}, index));
-  return { ops, undo, refill };
+  return { ops, undo, refill, refills };
 }
 
 /* ---- The queue (queue/<key>/NNNN.md, see queue.js): targets are { path, index } ---- */
@@ -275,6 +275,17 @@ export function queueToEndPlan(doc, qPath, card, index, target) {
     };
   }
   return { ops: [moveOp(qPath, target.path, QUEUE_SECTION, card, {}, target.index)], undo: [moveOp(target.path, qPath, QUEUE_SECTION, card, {}, index)], message: 'Moved to the end of the queue.' };
+}
+/**
+ * A card to the top of its list: an area of Preparation (frontPath = path), or the front of a queue
+ * (frontPath = the first queue file: an order op when it is already there, else a move to its index 0)
+ */
+export function toTopPlan(doc, path, section, card, index, frontPath = path) {
+  if (frontPath === path) {
+    const ids = cardsIn(doc, section).map(c => c.id);
+    return { ops: [orderOp(path, section, [card.id, ...ids.filter(id => id !== card.id)])], undo: [orderOp(path, section, ids)], message: 'Moved to the top.' };
+  }
+  return { ops: [moveOp(path, frontPath, section, card, {}, 0)], undo: [moveOp(frontPath, path, section, card, {}, index)], message: 'Moved to the front of the queue.' };
 }
 /**
  * Forgot in the weekly check: the card goes back into its area's queue at target (the "soon" place),
