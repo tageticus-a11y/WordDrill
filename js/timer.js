@@ -120,14 +120,15 @@ export function partOf(total, cycle) {
 }
 
 /**
- * The ticks: each second mark inside a coloured cycle (see partOf) passed between from and to (elapsed ms),
+ * The ticks: each half-second mark inside a coloured cycle (see partOf) passed between from and to (elapsed ms),
  * as [{ at, part }]. Cycle starts are left out (they have their ding), and so is the end of the run.
- * By ear: part 1 one tick a second, part 2 two, part 3 three, so the part is known without looking.
+ * By ear: part 1 one click a tick, part 2 two, part 3 three, so the part is known without looking.
  */
-export function ticksPassed(s, from, to) {
+export const TICK_MS = 500;
+export function ticksPassed(s, from, to, step = TICK_MS) {
   const out = [];
-  for (let k = Math.floor(from / 1000) + 1; k * 1000 <= to; k++) {
-    const at = k * 1000;
+  for (let k = Math.floor(from / step) + 1; k * step <= to; k++) {
+    const at = k * step;
     if (at % CYCLE_MS === 0 || at >= endOf(s)) continue;
     const p = partOf(s.total, Math.floor(at / CYCLE_MS) + 1);
     if (p.colored) out.push({ at, part: p.part });

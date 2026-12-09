@@ -73,12 +73,12 @@ const SOUNDS = {
     [1568, 1319, 1047, 784].forEach((f, i) => tone(c, f, i * 0.15, 0.4, 'triangle', 0.26));
     tone(c, 392, 0.62, 3, 'sine', 0.34); tone(c, 523, 0.62, 2.6, 'sine', 0.2); tone(c, 784, 0.62, 2.2, 'sine', 0.1);
   },
-  // Ticks in the coloured cycles: one, two or three short clicks a second for part 1, 2, 3 (higher each part)
+  // Ticks in the coloured cycles, twice a second: one, two or three short clicks for part 1, 2, 3 (higher each part)
   tick1: c => click(c, 1200, 1),
   tick2: c => click(c, 1500, 2),
   tick3: c => click(c, 1800, 3)
 };
-function click(c, freq, n) { for (let i = 0; i < n; i++) tone(c, freq, i * 0.09, 0.05, 'triangle', 0.12); }
+function click(c, freq, n) { for (let i = 0; i < n; i++) tone(c, freq, i * 0.06, 0.035, 'triangle', 0.12); }
 function play(name) {
   const c = audioCtx();
   if (!c) return;
@@ -161,7 +161,7 @@ export function mountTimer({ button, panel, store, settings, onStart }) {
       else if (end && e - end.at < 2000) signal(end.sound);
       // the ticks: only a fresh one (not a pile after the app was in the background)
       const tk1 = ticks ? ticksPassed(s, last, e).pop() : null;
-      if (tk1 && e - tk1.at < 600) play('tick' + tk1.part);
+      if (tk1 && e - tk1.at < 300) play('tick' + tk1.part);
       if (timerView(s, now).done) { s = resetTimer(s, settings().cycles); save(); stopLoop(); last = 0; draw(); return; }
     }
     last = e;

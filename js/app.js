@@ -19,10 +19,11 @@ import { mountTimer } from './timer-ui.js';
 import { timerSettings, clampTotal, shortcutOf, shortcutLabel, matchesShortcut, DEFAULT_SHORTCUT } from './timer.js';
 import { DEFAULT_IMAGE_PROMPT, imagePromptOf, buildImageText } from './recall.js';
 import { PICTURE_DIR, picturePath, pictureProblem, firstImage } from './picture.js';
+import { createLog, opBrief, cardBrief, docBrief, LOG_DIR, LOG_DAYS } from './log.js';
 import { DEFAULT_CHECK_PROMPT, promptOf, recallFor, typedTexts, buildCheckText, copyShortcutOf, DEFAULT_COPY_SHORTCUT, checkTypedFor } from './recall.js';
 import { toDom, plainText, toggleWrap, toggleLinePrefix, toggleFence, firstLine, insertTable, insertRule } from './markdown.js';
 
-const APP_VERSION = '44';   // shown in Settings; keep in step with CACHE in sw.js
+const APP_VERSION = '45';   // shown in Settings; keep in step with CACHE in sw.js
 const CORE = [CURRENT, PREPARED, STATE, ...WEEK_FILES];
 const $ = s => document.querySelector(s);
 
@@ -49,7 +50,30 @@ const dbx = DEMO ? createDemoDropbox(store) : createDropbox(store);
 const { capture: CAPTURE, app: APP_MODE } = captureMode(location.search);
 const CAPTURE_KEY = DEMO ? 'demo.capture' : 'wd.capture';
 const DRAFT_KEY = CAPTURE ? 'wd.captureDraft' : 'wd.draft';
-let engine = CAPTURE ? null : createEngine({ api: dbx.api, storage: store, key: DEMO ? 'demo.data' : 'wd.data' });
+// The activity log (js/log.js): actions on this device and Dropbox's answers, for the last few days. Uploaded
+// as log/<device>.jsonl so a problem can be traced later by its time. Not on the capture pages.
+const log = CAPTURE ? null : createLog(store, DEMO ? 'demo.log' : 'wd.log');
+const L = (kind, data) => { if (log) log.add(kind, data); };
+// This device's name in the log file: its kind and a random tag kept in this browser's storage
+function deviceName() {
+  let tag = store.get('wd.device');
+  if (!tag) { tag = Math.random().toString(36).slice(2, 6); store.set('wd.device', tag); }
+  const ua = navigator.userAgent;
+  return (/iPhone|iPad|iPod/.test(ua) ? 'iphone' : /Android/.test(ua) ? 'android' : 'pc') + (navigator.standalone || matchMedia('(display-mode: standalone)').matches ? '-app' : '') + '-' + tag;
+}
+// The api the engine uses, with every call and its answer (or error) in the log
+function loggedApi(api) {
+  const wrap = (name, brief) => async (...a) => {
+    try { const r = await api[name](...a); L('dropbox', { call: name, ...brief(a, r) }); return r; }
+    catch (e) { L('dropbox', { call: name, path: a[0], error: e.message || String(e), status: e.status, conflict: e.conflict || undefined, offline: e instanceof TypeError || undefined }); throw e; }
+  };
+  return { ...api,
+    list: wrap('list', (a, r) => ({ files: r.length })),
+    download: wrap('download', (a, r) => ({ path: a[0], found: !!r, rev: r ? r.rev : undefined, bytes: r ? r.text.length : undefined })),
+    upload: wrap('upload', (a, r) => ({ path: a[0], baseRev: a[2] || null, rev: r && r.rev, bytes: a[1].length })),
+    remove: wrap('remove', a => ({ path: a[0], rev: a[1] })) };
+}
+let engine = CAPTURE ? null : createEngine({ api: loggedApi(dbx.api), storage: store, key: DEMO ? 'demo.data' : 'wd.data' });
 
 /* ============ UI state ============ */
 let tab = store.get('wd.tab') || 'today';
@@ -152,6 +176,7 @@ function show(id) { ['login', 'app'].forEach(s => { $('#' + s).hidden = s !== id
 /* ============ Sync ============ */
 function handleErr(e) {
   console.error(e);
+  L('error', { msg: e && e.message, name: e && e.name });
   if (e instanceof AuthError) { show('login'); toast(e.message, { error: true }); return; }
   if (e instanceof TypeError) { updateStatus(OFFLINE); return; }
   toast(e.message, { error: true });
@@ -173,13 +198,16 @@ async function sync() {
     if (CAPTURE) { await engine.sync([STATE, PREPARED]); updateStatus(); return; }
     await flushCaptureLeftovers();
     const changed = await engine.sync(CORE);
+    if (changed.length) L('sync', { changed, today: docBrief(engine.doc(CURRENT)) });
     syncPicture();
+    syncLog();
     if (changed.length) backgroundRender();
     updateStatus();
   } catch (e) { handleErr(e); }
 }
 // ops / undo: one op or a list; Undo in the toast commits the undo ops
 function commit(ops, message, undo) {
+  L('commit', { msg: message, ops: [ops].flat().map(opBrief), undo: !!(undo && [undo].flat().length) || undefined, pending: engine.pending() });
   [ops].flat().forEach(op => engine.add(op));
   animateNext = true;
   render();
@@ -538,6 +566,8 @@ function renderList(path) {
       const main = isToday
         ? h('button', { type: 'button', class: 'primary remember', title: 'Remembered', 'aria-label': 'Remembered', onclick: ev => leave(ev, () => {
           const plan = rememberPlan(engine.doc(CURRENT), engine.doc(PREPARED), sec.name, card, date, target);
+          L('remember', { section: sec.name, card: cardBrief(card), target, today: docBrief(engine.doc(CURRENT))[sec.name],
+            preparedTop: (docBrief(engine.doc(PREPARED))[sec.name] || []).slice(0, 4), refills: plan.refills.map(c => c.id) });
           const erased = clearPicture(true);   // the picture was for this set of cards
           commit(plan.ops, 'Moved to ' + weekday(date).name + '’s check.' + (plan.refills.length > 1 ? ' ' + plan.refills.length + ' next cards added from Preparation.' : plan.refill ? ' Next card added from Preparation.' : '') + (erased ? ' The picture is cleared.' : ''), plan.undo);
         }) }, '✓')
@@ -1214,6 +1244,7 @@ function renderSettings() {
     timerSettingsView(),
     promptSettings(),
     imagePromptSettings(),
+    logSettings(),
     h('section', { class: 'sec' }, h('h2', { text: 'Dropbox' }),
       h('p', { text: 'Cards are Markdown files in Dropbox → Apps → WordDrill.' }),
       h('p', { class: 'note', text: n ? plural(n, 'change') + ' not saved to Dropbox yet.' : 'Everything is saved to Dropbox.' }),
@@ -1224,6 +1255,27 @@ function renderSettings() {
         }))),
     h('p', { class: 'note', text: 'WordDrill version ' + APP_VERSION })
   ];
+}
+
+// The log to Dropbox: at most every 2 minutes (forced when the app goes to the background), only when it grew
+let logSent = -1, logSentAt = 0;
+async function syncLog(force) {
+  if (!log || !dbx.connected() || !dbx.api.putBlob || !navigator.onLine) return;
+  const n = log.changes();
+  if (n === logSent || (!force && Date.now() - logSentAt < 120000)) return;
+  logSentAt = Date.now();
+  try { await dbx.api.putBlob(LOG_DIR + deviceName() + '.jsonl', new Blob([log.text()], { type: 'text/plain' })); logSent = n; } catch (e) {}
+}
+function logSettings() {
+  const name = LOG_DIR + deviceName() + '.jsonl';
+  const copy = () => navigator.clipboard.writeText(log.text()).then(() => toast('The log is copied.'), () => toast('Couldn’t copy. Use Download.', { error: true }));
+  const download = () => {
+    const a = h('a', { href: URL.createObjectURL(new Blob([log.text()], { type: 'text/plain' })), download: 'worddrill-' + deviceName() + '-' + today() + '.jsonl' });
+    document.body.append(a); a.click(); a.remove();
+  };
+  return h('section', { class: 'sec' }, h('h2', { text: 'Activity log' }),
+    h('p', { class: 'note', text: 'This device notes what you do and what Dropbox answers, for the last ' + LOG_DAYS + ' days (' + (log.entries().length === 1 ? '1 entry' : log.entries().length + ' entries') + '), so a problem can be traced by its time. It is saved to Dropbox → Apps → WordDrill → ' + name + ' every few minutes and when the app goes to the background. Cards appear in it by their first line only.' }),
+    h('div', { class: 'row' }, btn('Copy log', copy), btn('Download', download), btn('Save to Dropbox now', () => { logSent = -1; syncLog(true).then(() => toast('Saved to ' + name + '.')); }, 'link')));
 }
 
 // Areas (sections): name, cards per day, order; add, rename, remove (state.json "sections" and "targets")
@@ -1569,11 +1621,12 @@ function wire() {
   if (navigator.standalone) $('#codeBox').open = true;
   let hiddenAt = 0;
   document.addEventListener('visibilitychange', () => {
+    L('visibility', { state: document.visibilityState });
     if (document.visibilityState === 'visible') {
       // Back after a long break (say, from morning to midday): Today's list is hidden again for recall
       if (hiddenAt && Date.now() - hiddenAt > LIST_HIDE_AFTER) hideList('today');
       backgroundRender(); sync();
-    } else { hiddenAt = Date.now(); autoSave(); flush(); }
+    } else { hiddenAt = Date.now(); autoSave(); flush(); syncLog(true); }
   });
   // A click anywhere outside the open editor saves it first; the click then does what it was for
   // (its handlers still run, even though the page was redrawn).
@@ -1592,6 +1645,7 @@ function wire() {
   setInterval(() => { if (today() !== day) { day = today(); backgroundRender(); } }, 60000);
 }
 function start() {
+  L('start', { v: APP_VERSION, device: deviceName(), online: navigator.onLine, pending: engine.pending(), today: docBrief(engine.doc(CURRENT)) });
   loadPicture().then(() => { if (pic) backgroundRender(); });
   if (editingIn('today')) setListShown('today', true);   // a card was being edited: keep the list open
   show('app');
