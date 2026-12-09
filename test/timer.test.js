@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { CYCLE_MS, timerState, timerView, startTimer, pauseTimer, resetTimer, setTotal, cycleEnds, timerSettings, shortcutOf, matchesShortcut, shortcutLabel, milestonesPassed, milestoneCycles, partOf } from '../js/timer.js';
+import { CYCLE_MS, timerState, timerView, startTimer, pauseTimer, resetTimer, setTotal, cycleEnds, timerSettings, shortcutOf, matchesShortcut, shortcutLabel, milestonesPassed, milestoneCycles, partOf, ticksPassed } from '../js/timer.js';
 
 test('fresh and broken saved states', () => {
   assert.deepEqual(timerState(null), { total: 21, startAt: null, elapsed: 0 });
@@ -112,4 +112,20 @@ test('traffic-light parts: green, yellow, red; every other cycle shows the colou
   for (let n = 1; n <= 60; n++)
     for (const m of milestoneCycles(n)) { assert.equal(partOf(n, m).colored, false); assert.equal(partOf(n, m + 1).colored, true); }
   assert.equal(partOf(1, 1).part, 1);
+});
+
+test('ticks: every second of a coloured cycle, not at cycle starts or the end; the part says how many', () => {
+  const s = { total: 21, startAt: 0, elapsed: 0 };   // parts 8 + 8 + 5: cycles 1, 3, 5, 7 green; 9, 11 … yellow; 17, 19, 21 red
+  // cycle 1 (green, coloured): the marks at 1 s … 9 s, not 0 s or 10 s
+  assert.deepEqual(ticksPassed(s, 0, CYCLE_MS).map(x => x.at), [1000, 2000, 3000, 4000, 5000, 6000, 7000, 8000, 9000]);
+  assert.ok(ticksPassed(s, 0, CYCLE_MS).every(x => x.part === 1));
+  // cycle 2 is neutral: no ticks
+  assert.deepEqual(ticksPassed(s, CYCLE_MS, 2 * CYCLE_MS), []);
+  // cycle 9 is the first of part 2 (coloured), cycle 17 the first of part 3
+  assert.deepEqual(ticksPassed(s, 8 * CYCLE_MS, 8 * CYCLE_MS + 1500), [{ at: 8 * CYCLE_MS + 1000, part: 2 }]);
+  assert.deepEqual(ticksPassed(s, 16 * CYCLE_MS + 4200, 16 * CYCLE_MS + 5000), [{ at: 16 * CYCLE_MS + 5000, part: 3 }]);
+  // the last cycle (21, red): nothing at the very end
+  assert.equal(ticksPassed(s, 20 * CYCLE_MS, 21 * CYCLE_MS).at(-1).at, 20 * CYCLE_MS + 9000);
+  // a small step inside one second: nothing
+  assert.deepEqual(ticksPassed(s, 1100, 1900), []);
 });

@@ -22,7 +22,7 @@ import { PICTURE_DIR, picturePath, pictureProblem, firstImage } from './picture.
 import { DEFAULT_CHECK_PROMPT, promptOf, recallFor, typedTexts, buildCheckText, copyShortcutOf, DEFAULT_COPY_SHORTCUT, checkTypedFor } from './recall.js';
 import { toDom, plainText, toggleWrap, toggleLinePrefix, toggleFence, firstLine, insertTable, insertRule } from './markdown.js';
 
-const APP_VERSION = '43';   // shown in Settings; keep in step with CACHE in sw.js
+const APP_VERSION = '44';   // shown in Settings; keep in step with CACHE in sw.js
 const CORE = [CURRENT, PREPARED, STATE, ...WEEK_FILES];
 const $ = s => document.querySelector(s);
 
@@ -185,7 +185,58 @@ function commit(ops, message, undo) {
   render();
   if (CAPTURE) { captureSave(message); return; }
   scheduleFlush();
-  if (message) toast(message, undo && [undo].flat().length ? { undo: () => commit(undo) } : {});
+  if (undo && [undo].flat().length) {
+    const entry = pushUndo(message || 'the last change', undo);
+    if (message) toast(message, { undo: () => undoEntry(entry) });
+  } else if (message) toast(message);
+}
+// Undo stays available after its toast is gone: ↶ in the header (and Ctrl+Z on a computer) undoes the latest
+// change, then the one before (up to 20, this page only). The undo ops are idempotent, like all ops.
+const undoStack = [];
+function pushUndo(message, undo) {
+  const entry = { message, undo };
+  undoStack.push(entry);
+  if (undoStack.length > 20) undoStack.shift();
+  updateUndo();
+  return entry;
+}
+function undoEntry(entry) {
+  const i = undoStack.indexOf(entry);
+  if (!entry || i < 0) return;
+  undoStack.splice(i, 1);
+  updateUndo();
+  commit(entry.undo, 'Undone: ' + entry.message.replace(/\.$/, '') + '.');
+}
+function updateUndo() {
+  const b = $('#undoBtn'), last = undoStack[undoStack.length - 1];
+  if (!b) return;
+  b.hidden = !last;
+  if (last) b.title = 'Undo: ' + last.message + (desktop() ? ' (Ctrl+Z)' : '');
+}
+$('#undoBtn')?.addEventListener('click', () => undoEntry(undoStack[undoStack.length - 1]));
+document.addEventListener('keydown', ev => {
+  if (CAPTURE || !(ev.ctrlKey || ev.metaKey) || ev.shiftKey || ev.altKey || ev.code !== 'KeyZ') return;
+  const a = document.activeElement;
+  if (a && (/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) || a.isContentEditable)) return;   // the text box's own undo
+  if (!undoStack.length) return;
+  ev.preventDefault();
+  undoEntry(undoStack[undoStack.length - 1]);
+});
+// A computer: ↑ / ↓ buttons at the bottom right go to the top or the end of the page (hidden where they'd do nothing)
+function updateScrollBtns() {
+  const box = $('#scrollBtns');
+  if (!box) return;
+  const y = window.scrollY, max = document.documentElement.scrollHeight - window.innerHeight;
+  box.classList.toggle('at-top', y < 120);
+  box.classList.toggle('at-end', y > max - 120);
+}
+{
+  const go = top => window.scrollTo({ top: top ? 0 : document.documentElement.scrollHeight, behavior: reducedMotion() ? 'auto' : 'smooth' });
+  $('#toTop')?.addEventListener('click', () => go(true));
+  $('#toEnd')?.addEventListener('click', () => go(false));
+  addEventListener('scroll', updateScrollBtns, { passive: true });
+  addEventListener('resize', updateScrollBtns);
+  if (window.ResizeObserver) new ResizeObserver(updateScrollBtns).observe(document.body);
 }
 
 /* ============ Motion ============ */

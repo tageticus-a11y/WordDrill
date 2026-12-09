@@ -1,10 +1,11 @@
 // The recall timer on the page (browser only): a small ring in the header that opens a panel with the big
 // ring, the cycle count and Start/Pause/Reset, like the CountDown page. A keyboard shortcut (Alt+B unless
 // changed in Settings) starts or pauses it.
-// Sounds are made with Web Audio (a ding at the end of each cycle, two pitches in turn, three beeps at the end),
+// Sounds are made with Web Audio (a ding at the end of each cycle, two pitches in turn, ticks in the coloured
+// cycles, falling notes and a long low chord at the end),
 // plus vibration where the device can (Vibrate, on by default; not on iPhone, see vibrate()).
 
-import { timerState, timerView, startTimer, pauseTimer, resetTimer, setTotal, cycleEnds, milestonesPassed, milestoneCycles, partOf, elapsedOf, matchesShortcut, shortcutLabel } from './timer.js';
+import { timerState, timerView, startTimer, pauseTimer, resetTimer, setTotal, cycleEnds, milestonesPassed, milestoneCycles, partOf, ticksPassed, elapsedOf, matchesShortcut, shortcutLabel } from './timer.js';
 
 const SVG = 'http://www.w3.org/2000/svg';
 // Traffic lights: the three parts of a run (split by the milestones) are green, yellow, red. In each part the
@@ -67,8 +68,17 @@ const SOUNDS = {
   // first, three for the second. They replace that cycle's ding.
   milestone1: c => { bell(c, 660, 0); bell(c, 990, 0.2); },
   milestone2: c => { bell(c, 660, 0); bell(c, 990, 0.2); bell(c, 1320, 0.4); },
-  final: c => { tone(c, 988, 0, 0.22, 'triangle', 0.3); tone(c, 988, 0.32, 0.22, 'triangle', 0.3); tone(c, 1319, 0.64, 1, 'triangle', 0.3); }
+  // The end of the run: unlike anything before it — falling notes, then a long low chord that fades slowly
+  final: c => {
+    [1568, 1319, 1047, 784].forEach((f, i) => tone(c, f, i * 0.15, 0.4, 'triangle', 0.26));
+    tone(c, 392, 0.62, 3, 'sine', 0.34); tone(c, 523, 0.62, 2.6, 'sine', 0.2); tone(c, 784, 0.62, 2.2, 'sine', 0.1);
+  },
+  // Ticks in the coloured cycles: one, two or three short clicks a second for part 1, 2, 3 (higher each part)
+  tick1: c => click(c, 1200, 1),
+  tick2: c => click(c, 1500, 2),
+  tick3: c => click(c, 1800, 3)
 };
+function click(c, freq, n) { for (let i = 0; i < n; i++) tone(c, freq, i * 0.09, 0.05, 'triangle', 0.12); }
 function play(name) {
   const c = audioCtx();
   if (!c) return;
@@ -98,6 +108,7 @@ export function mountTimer({ button, panel, store, settings, onStart }) {
   const save = () => store.set('wd.timer', s);
   let buzz = store.get('wd.timerVibrate') !== false;   // on unless turned off (this device only)
   const signal = name => { play(name); if (buzz) vibrate(name); };
+  let ticks = store.get('wd.timerTicks') !== false;   // ticking in the coloured cycles: on unless turned off (this device)
 
   // Header button: a small ring with the cycles left (a stopwatch when the timer is idle)
   const mini = ring(28, 3.5);
@@ -113,6 +124,9 @@ export function mountTimer({ button, panel, store, settings, onStart }) {
   const vib = el('input', { type: 'checkbox' });
   vib.checked = buzz;
   vib.addEventListener('change', () => { buzz = vib.checked; store.set('wd.timerVibrate', buzz); if (buzz) vibrate('odd'); });
+  const tk = el('input', { type: 'checkbox' });
+  tk.checked = ticks;
+  tk.addEventListener('change', () => { ticks = tk.checked; store.set('wd.timerTicks', ticks); if (ticks) { wakeAudio(); play('tick1'); } });
   const startBtn = el('button', { type: 'button', class: 'primary', onclick: () => toggle() });
   const resetBtn = el('button', { type: 'button', text: 'Reset', onclick: () => { s = resetTimer(s, settings().cycles); last = 0; save(); stopLoop(); draw(); } });
   panel.append(
@@ -120,6 +134,7 @@ export function mountTimer({ button, panel, store, settings, onStart }) {
     el('div', { class: 'timer-side' },
       cycleText,
       el('label', { class: 'timer-total' }, el('span', { text: 'Cycles' }), total),
+      el('label', { class: 'timer-vibrate', title: 'Clicks every second of a coloured cycle: one in the green part, two in the yellow, three in the red' }, tk, el('span', { text: 'Ticks' })),
       CAN_VIBRATE ? el('label', { class: 'timer-vibrate' }, vib, el('span', { text: 'Vibrate' })) : '',
       el('div', { class: 'timer-buttons' }, startBtn, resetBtn)),
     el('button', { type: 'button', class: 'icon timer-close', title: 'Close', 'aria-label': 'Close timer', text: '✕', onclick: () => setOpen(false) }));
@@ -144,6 +159,9 @@ export function mountTimer({ button, panel, store, settings, onStart }) {
       if (end && end.sound === 'final' && e - end.at < 2000) signal('final');
       else if (mile && e - mile.at < 2000) signal('milestone' + mile.k);
       else if (end && e - end.at < 2000) signal(end.sound);
+      // the ticks: only a fresh one (not a pile after the app was in the background)
+      const tk1 = ticks ? ticksPassed(s, last, e).pop() : null;
+      if (tk1 && e - tk1.at < 600) play('tick' + tk1.part);
       if (timerView(s, now).done) { s = resetTimer(s, settings().cycles); save(); stopLoop(); last = 0; draw(); return; }
     }
     last = e;

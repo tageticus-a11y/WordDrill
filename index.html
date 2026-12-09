@@ -319,12 +319,24 @@
   #login ol { padding-left: 20px; }
   #codeInput { width: 100%; margin: 8px 0; }
 
+  #undoBtn { font-size: 18px; }
+  html.capture #undoBtn { display: none !important; }
+  /* Computer only: ↑ / ↓ to the top or the end of the page */
+  #scrollBtns { display: none; }
+  @media (hover: hover) and (pointer: fine) and (min-width: 880px) {
+    #scrollBtns { display: flex; flex-direction: column; gap: 8px; position: fixed; right: 20px; bottom: 24px; z-index: 6; }
+    #scrollBtns button { width: 40px; height: 40px; border-radius: 50%; background: var(--surface); opacity: .8; }
+    #scrollBtns button:hover { opacity: 1; }
+    #scrollBtns.at-top #toTop, #scrollBtns.at-end #toEnd { visibility: hidden; }
+    html.capture #scrollBtns { display: none; }
+  }
   #toast {
     position: fixed; left: 50%; bottom: calc(16px + env(safe-area-inset-bottom)); transform: translate(-50%, 140%);
     max-width: min(92vw, 560px); background: var(--ink); color: var(--paper); padding: 10px 14px; border-radius: 12px;
-    display: flex; gap: 8px; align-items: center; transition: transform .2s; z-index: 10; font-size: 15px;
+    display: flex; gap: 8px; align-items: center; transition: transform .2s, visibility 0s .2s; z-index: 10; font-size: 15px;
+    visibility: hidden;   /* out of sight when hidden: moved down only, its top peeked above the iPhone's home bar */
   }
-  #toast.show { transform: translate(-50%, 0); }
+  #toast.show { transform: translate(-50%, 0); visibility: visible; transition: transform .2s; }
   #toast.err { background: var(--error); color: #fff; }
   #toast .link { color: var(--paper); text-decoration: underline; }
 </style>
@@ -353,6 +365,7 @@
       <div class="titlebar">
         <h1>WordDrill</h1>
         <span id="sync" role="status"></span>
+        <button type="button" id="undoBtn" class="icon" aria-label="Undo the last change" hidden>↶</button>
         <button type="button" id="timerBtn" class="icon timer-btn" aria-label="Timer"></button>
         <button type="button" class="icon" data-tab="settings" title="Settings" aria-label="Settings">⚙</button>
       </div>
@@ -367,6 +380,7 @@
   </header>
   <main id="view"></main>
 </div>
+<div id="scrollBtns"><button type="button" id="toTop" class="icon" title="To the top" aria-label="To the top">↑</button><button type="button" id="toEnd" class="icon" title="To the end" aria-label="To the end">↓</button></div>
 <div id="toast" role="status" aria-live="polite"></div>
 <script type="module" src="js/app.js"></script>
 </body>
