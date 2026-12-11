@@ -24,7 +24,7 @@ import { DEFAULT_CHECK_PROMPT, promptOf, recallFor, typedTexts, buildCheckText, 
 import { cardPromptOf, wordOf, pickKnown, buildCardPrompt, DEFAULT_CARD_PROMPT } from './cardprompt.js';
 import { toDom, plainText, toggleWrap, toggleLinePrefix, toggleFence, firstLine, insertTable, insertRule } from './markdown.js';
 
-const APP_VERSION = '46';   // shown in Settings; keep in step with CACHE in sw.js
+const APP_VERSION = '47';   // shown in Settings; keep in step with CACHE in sw.js
 const CORE = [CURRENT, PREPARED, STATE, ATTEMPTS, ...WEEK_FILES];
 const $ = s => document.querySelector(s);
 

@@ -13,10 +13,12 @@ Match each typed entry to its card yourself: the order may differ, and some card
 For each typed entry, say whether it is right. If not, write the correct version and put the wrong or missing letters in **bold**.
 Then list the cards I didn't recall at all.
 Ignore formatting, punctuation and letter case unless they change the meaning.
+Sometimes I invent or slightly change the sentences in usage examples. Don't treat that as a mistake: check the spelling, the grammar and whether the sentence sounds natural, and give me feedback on that instead of comparing it with the original.
+For misspelled words, give a short tip on how to memorize the correct spelling (a sound-alike, a visual hook, or anything else).
 {if previous}
 I have practised these cards before; my earlier attempts are below, oldest first. After the check, add a short "Progress" part:
 - Learned: what I got wrong or missed before and got right now.
-- Still wrong: mistakes I keep making (the same word, the same letters), so I can focus on them.
+- Still wrong: mistakes I keep making (the same word, the same letters), so I can focus on them; give these a different memory tip than before.
 - New mistakes: what I got right before but wrong now.
 - One line on the overall trend.
 {end}

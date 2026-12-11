@@ -38,6 +38,8 @@ test('AI check: earlier attempts go in only when there are some; the {if previou
   const none = buildCheckText(DEFAULT_CHECK_PROMPT, ['ցանկապատ'], sections);
   assert.ok(!none.includes('Progress') && !none.includes('earlier attempts') && !none.includes('{'));
   assert.ok(!/\n\n\n/.test(none));
+  // the user's own additions (v47): changed example sentences are checked, not compared; spelling tips
+  assert.ok(none.includes('invent or slightly change the sentences') && none.includes('memorize the correct spelling'));
   assert.ok(none.includes('What I typed now:\n1. ցանկապատ\n\nThe cards:\nArmenian:'));
   const withPrev = buildCheckText(DEFAULT_CHECK_PROMPT, ['ցանկապատ'], sections, prev);
   assert.ok(withPrev.includes('"Progress"'));
