@@ -10,7 +10,7 @@ import {
   CURRENT, STATE, PREPARED, addOp, editOp, deleteOp, restoreOp, orderOp, archiveOp, moveOp, stateOp,
   findCard, targetsOf, rememberPlan, toTodayOp, toPreparedOp, preparedShortage, backToTodayOp, sectionOp,
   sectionsList, activeSections, sectionKey, addSectionPlan, renameSectionPlan, removeSectionPlan, moveSectionPlan,
-  splitPlan, splitAllPlan, splitParts, coverage, coverageText, minCoverage, daysText, mergePlan, queueAddOp, queueToPreparedPlan, queueToEndPlan, toTopPlan, forgotPlan
+  splitPlan, splitAllPlan, splitParts, coverage, coverageText, minCoverage, daysText, mergePlan, queueAddOp, queueToPreparedPlan, queueToEndPlan, toTopPlan, forgotPlan, ATTEMPTS, attemptOps, clearAttemptsOps
 } from './ops.js';
 import { queueSettings, queueFiles, isQueueFile, queueNumber, queuePath, appendTarget, soonTarget, QUEUE_SECTION, soonDaysOf, soonPlace, clampDays } from './queue.js';
 import { createVersions } from './versions.js';
@@ -19,12 +19,13 @@ import { mountTimer } from './timer-ui.js';
 import { timerSettings, clampTotal, shortcutOf, shortcutLabel, matchesShortcut, DEFAULT_SHORTCUT } from './timer.js';
 import { DEFAULT_IMAGE_PROMPT, imagePromptOf, buildImageText } from './recall.js';
 import { PICTURE_DIR, picturePath, pictureProblem, firstImage } from './picture.js';
-import { createLog, opBrief, cardBrief, docBrief, LOG_DIR, LOG_DAYS } from './log.js';
-import { DEFAULT_CHECK_PROMPT, promptOf, recallFor, typedTexts, buildCheckText, copyShortcutOf, DEFAULT_COPY_SHORTCUT, checkTypedFor } from './recall.js';
+import { createLog, opBrief, cardBrief, docBrief, LOG_DIR, LOG_DAYS, localTime } from './log.js';
+import { DEFAULT_CHECK_PROMPT, promptOf, recallFor, typedTexts, buildCheckText, copyShortcutOf, DEFAULT_COPY_SHORTCUT, checkTypedFor, attemptBody, previousText } from './recall.js';
+import { cardPromptOf, wordOf, pickKnown, buildCardPrompt, DEFAULT_CARD_PROMPT } from './cardprompt.js';
 import { toDom, plainText, toggleWrap, toggleLinePrefix, toggleFence, firstLine, insertTable, insertRule } from './markdown.js';
 
-const APP_VERSION = '45';   // shown in Settings; keep in step with CACHE in sw.js
-const CORE = [CURRENT, PREPARED, STATE, ...WEEK_FILES];
+const APP_VERSION = '46';   // shown in Settings; keep in step with CACHE in sw.js
+const CORE = [CURRENT, PREPARED, STATE, ATTEMPTS, ...WEEK_FILES];
 const $ = s => document.querySelector(s);
 
 /* ============ Storage ============ */
@@ -568,8 +569,10 @@ function renderList(path) {
           const plan = rememberPlan(engine.doc(CURRENT), engine.doc(PREPARED), sec.name, card, date, target);
           L('remember', { section: sec.name, card: cardBrief(card), target, today: docBrief(engine.doc(CURRENT))[sec.name],
             preparedTop: (docBrief(engine.doc(PREPARED))[sec.name] || []).slice(0, 4), refills: plan.refills.map(c => c.id) });
-          const erased = clearPicture(true);   // the picture was for this set of cards
-          commit(plan.ops, 'Moved to ' + weekday(date).name + '’s check.' + (plan.refills.length > 1 ? ' ' + plan.refills.length + ' next cards added from Preparation.' : plan.refill ? ' Next card added from Preparation.' : '') + (erased ? ' The picture is cleared.' : ''), plan.undo);
+          const erased = clearPicture(true);   // the picture was for this set of cards, and so were the attempts
+          const attempts = clearAttemptsOps(engine.doc(ATTEMPTS));
+          const cleared = [erased ? 'the picture' : '', attempts.length ? 'the earlier attempts' : ''].filter(Boolean).join(' and ');
+          commit(plan.ops.concat(attempts), 'Moved to ' + weekday(date).name + '’s check.' + (plan.refills.length > 1 ? ' ' + plan.refills.length + ' next cards added from Preparation.' : plan.refill ? ' Next card added from Preparation.' : '') + (cleared ? ' Cleared ' + cleared + '.' : ''), plan.undo);
         }) }, '✓')
         : btn('← Today', ev => leave(ev, () => commit(toTodayOp(sec.name, card, date), 'Moved to Today.', moveOp(CURRENT, PREPARED, sec.name, card, {}, i)), 'left'), 'primary');
       const actions = cardButtons(main, card.id, more, {
@@ -612,23 +615,45 @@ function coverView(name, target) {
 const desktop = () => matchMedia('(hover: hover) and (pointer: fine)').matches;
 // The header's height (the timer panel changes it), for the sticky picture column beside Today's cards
 { const top = $('header.top'); if (top && window.ResizeObserver) new ResizeObserver(() => document.documentElement.style.setProperty('--header-h', top.offsetHeight + 'px')).observe(top); }
-function cardButtons(main, id, more, { up, down, del, rest }) {
+function cardButtons(main, id, more, { up, down, del, rest, extra }) {
   const toggle = btn('⋯', () => { menuFor = more ? null : id; render(); }, 'icon' + (more ? ' on' : ''), 'More actions');
   const arrow = (label, title, fn) => h('button', { type: 'button', class: 'icon', title, 'aria-label': title, disabled: !fn, onclick: fn || null }, label);
   const ud = [arrow('↑', 'Move up', up), arrow('↓', 'Move down', down)];
   const delBtn = btn('Delete', ev => leave(ev, () => { menuFor = null; del(); }), 'danger' + (desktop() ? ' end' : ''));
-  if (desktop()) return [main, ...ud, toggle, more ? h('span', { class: 'more' }, rest) : null, delBtn];
-  return [main, toggle, more ? h('span', { class: 'more' }, ud, rest, delBtn) : null];
+  if (desktop()) return [main, extra || null, ...ud, toggle, more ? h('span', { class: 'more' }, rest) : null, delBtn];
+  return [main, extra || null, toggle, more ? h('span', { class: 'more' }, ud, rest, delBtn) : null];
 }
 /* ============ Recall ============ */
 // k: 'today' (the only Recall list now)
 function curRecall(k) { if (recalls[k].date !== today()) recalls[k] = recallFor(null, today()); return recalls[k]; }
 const saveRecall = k => store.set(RECALL[k].key, recalls[k]);
 const newRecallId = () => Math.random().toString(36).slice(2, 9);
-const restoreTyped = (k, items) => { curRecall(k).items = items; saveRecall(k); render(); };
+const restoreTyped = (k, items, round) => { const r = curRecall(k); r.items = items; if (round) r.round = round; saveRecall(k); render(); };
+// Each checked round is kept as an attempt in attempts.md (Dropbox; id = the round's), so the next AI check can
+// compare with it. Recorded when the list is shown and on Copy for AI check (the same round is updated, not added).
+function recordAttempt(k) {
+  const r = curRecall(k), typed = typedTexts(r);
+  if (!typed.length) return r.round || null;
+  if (!r.round) { r.round = 'r' + newRecallId(); saveRecall(k); }
+  const ops = attemptOps(engine.doc(ATTEMPTS), r.round, attemptBody(typed), localTime(Date.now()).slice(0, 16));
+  if (ops.length) commit(ops);
+  return r.round;
+}
+// Earlier attempts (not this round's), and whether they go into the AI check (this session; on unless switched off)
+const earlierAttempts = round => allCards(engine.doc(ATTEMPTS)).filter(c => c.id !== round);
+const withPrevious = () => session.get('wd.withPrevious') !== 'off';
+function previousToggle(k) {
+  const n = earlierAttempts(curRecall(k).round).length;
+  if (!n) return null;
+  const box = h('input', { type: 'checkbox', onchange: ev => { session.set('wd.withPrevious', ev.target.checked ? null : 'off'); } });
+  box.checked = withPrevious();
+  return h('label', { class: 'with-prev', title: 'Your earlier attempts at these cards (since a card was last remembered) go into the AI check, so it can tell your progress' },
+    box, h('span', { text: 'with ' + plural(n, 'earlier attempt') }));
+}
 // recall.shown: the list was shown after this round of typing; the next Recall panel starts a new round
 function showList(k) {
   const r = curRecall(k);
+  recordAttempt(k);
   r.shown = true; saveRecall(k);
   setListShown(k, true); animateNext = true; render(); window.scrollTo(0, 0);
 }
@@ -637,20 +662,22 @@ const editingIn = k => !!editing && k === 'today' && editing.path === CURRENT;
 function hideList(k) { if (!editingIn(k)) setListShown(k, false); }
 // Clears the typed cards (with Undo); hide: also hides the list again
 function clearRecall(k, hide) {
-  const r = curRecall(k), old = r.items.slice();
-  r.items = []; r.shown = false; saveRecall(k);
+  const r = curRecall(k), old = r.items.slice(), oldRound = r.round;
+  r.items = []; r.shown = false; delete r.round; saveRecall(k);
   if (hide) setListShown(k, false);
   render();
   if (hide) window.scrollTo(0, 0);
-  if (typedTexts({ items: old }).length) toast('Typed cards cleared.', { undo: () => restoreTyped(k, old) });
+  if (typedTexts({ items: old }).length) toast('Typed cards cleared.', { undo: () => restoreTyped(k, old, oldRound) });
 }
 // The real cards a list is checked against
 const recallCards = () => sectionsOf(engine.doc(CURRENT));
 // Hover text of the Copy for AI check buttons: with the current shortcut
 const copyTitle = () => { const sc = copyShortcutOf(engine.state()); return 'Copy for AI check' + (sc ? ' (' + shortcutLabel(sc) + ')' : ''); };
 function copyCheck(k) {
-  const text = buildCheckText(promptOf(engine.state()), typedTexts(curRecall(k)), recallCards(k));
-  copyText(text).then(ok => toast(ok ? 'Copied: the prompt, your typed cards and the real cards. Paste it into the AI chat.'
+  const round = recordAttempt(k);
+  const earlier = withPrevious() ? earlierAttempts(round) : [];
+  const text = buildCheckText(promptOf(engine.state()), typedTexts(curRecall(k)), recallCards(k), previousText(earlier));
+  copyText(text).then(ok => toast(ok ? 'Copied: the prompt, your typed cards' + (earlier.length ? ', ' + plural(earlier.length, 'earlier attempt') : '') + ' and the real cards. Paste it into the AI chat.'
     : 'Couldn’t copy to the clipboard.', ok ? {} : { error: true }));
 }
 // Clipboard: the API where allowed, else the old select-and-copy way
@@ -672,6 +699,7 @@ function recallBar(k) {
   return h('div', { class: 'bar recall-bar' },
     h('span', { class: 'note', text: n ? 'Typed from memory: ' + plural(n, 'card') + '.' : 'Nothing typed from memory.' }),
     n ? btn('Copy for AI check', () => copyCheck(k), null, copyTitle()) : null,
+    n ? previousToggle(k) : null,
     btn('Hide and type again', () => clearRecall(k, true), 'link'));
 }
 // The typing boxes shown instead of a hidden list; what: "today’s cards" / "the cards to check"
@@ -679,9 +707,9 @@ function recallPanel(k, what) {
   const r = curRecall(k);
   if (r.shown) {
     // The list was shown since these were typed: a new round starts empty (Undo brings them back)
-    const old = r.items.slice();
-    r.items = []; r.shown = false; saveRecall(k);
-    if (typedTexts({ items: old }).length) setTimeout(() => toast('Typed cards from the last round were cleared.', { undo: () => restoreTyped(k, old) }));
+    const old = r.items.slice(), oldRound = r.round;
+    r.items = []; r.shown = false; delete r.round; saveRecall(k);
+    if (typedTexts({ items: old }).length) setTimeout(() => toast('Typed cards from the last round were cleared.', { undo: () => restoreTyped(k, old, oldRound) }));
   }
   if (!r.items.length) r.items.push({ id: newRecallId(), text: '' });   // always one box to type in
   const addAfter = it => {
@@ -759,7 +787,7 @@ function recallPanel(k, what) {
     h('p', { class: 'note', text: 'Type every card you remember, in any order, then show ' + what + '. Enter (Return) starts the next card, Shift+Enter a new line in a card. Kept on this device only, for today.' }),
     r.items.map(box),
     btn('+ Next card', () => addAfter(r.items[r.items.length - 1]), 'add', '+ Next card (Enter)'),
-    h('div', { class: 'row' }, showBtn, copyBtn, clearBtn));
+    h('div', { class: 'row' }, showBtn, copyBtn, previousToggle(k), clearBtn));
 }
 let updateRecallButtons = () => {};
 
@@ -1027,6 +1055,8 @@ function renderQueue(area) {
     const actions = cardButtons(
       btn('↑ Prepared', ev => leave(ev, () => run(queueToPreparedPlan(p, area.name, card, i))), 'primary', 'To the end of Prepared ' + area.name),
       card.id, more, {
+        extra: cardPromptOf(engine.state(), key).on ? btn('🃏 Card prompt', () => copyCardPrompt(area, card), null,
+          'Copies a prompt for the AI to make this note into a card, with ' + plural(cardPromptOf(engine.state(), key).known, 'word') + ' you already learned for the examples (Settings → Card prompt)') : null,
         up: i > 0 && (() => swap(i - 1)), down: i < sec.cards.length - 1 && (() => swap(i + 1)),
         del: () => commit(deleteOp(p, card.id), 'Card deleted.', restoreOp(p, sec.name, card, i)),
         rest: [mergeButton(p, sec.name, card, sec.cards[i + 1], i + 1),
@@ -1244,6 +1274,7 @@ function renderSettings() {
     timerSettingsView(),
     promptSettings(),
     imagePromptSettings(),
+    cardPromptSettings(),
     logSettings(),
     h('section', { class: 'sec' }, h('h2', { text: 'Dropbox' }),
       h('p', { text: 'Cards are Markdown files in Dropbox → Apps → WordDrill.' }),
@@ -1362,7 +1393,7 @@ function promptSettings() {
   const save = value => commit(stateOp('aiPrompt', value), value == null ? 'Prompt reset to the default.' : 'Prompt saved.', stateOp('aiPrompt', saved));
   return h('section', { class: 'sec' }, h('h2', { text: 'AI check prompt' }),
     shortcutSetting('copy'),
-    h('p', { class: 'note', text: 'Copy for AI check on Today copies this text. {typed} is replaced with the cards you typed from memory and {cards} with today’s cards; without them both lists go at the end. Saved in Dropbox, so all your devices use it.' }),
+    h('p', { class: 'note', text: 'Copy for AI check on Today copies this text. {typed} is replaced with the cards you typed from memory, {cards} with today’s cards and {previous} with your earlier attempts at them (each checked round is kept until a card is remembered; the “with earlier attempts” box next to Copy leaves them out). Text between {if previous} and {end} is used only when there are earlier attempts. Without a placeholder its list goes at the end. Saved in Dropbox, so all your devices use it.' }),
     t,
     h('div', { class: 'row' },
       btn('Save prompt', () => {
@@ -1370,6 +1401,69 @@ function promptSettings() {
         save(!v || v === DEFAULT_CHECK_PROMPT.trim() ? null : t.value);
       }, 'primary'),
       saved != null ? btn('Reset to default', () => { if (confirm('Replace your prompt with the default one?')) save(null); }) : null));
+}
+
+// The Card prompt button on queue notes, per area (state.json "cardPrompts"; js/cardprompt.js)
+function saveCardPrompt(area, patch, message) {
+  const all = engine.state().cardPrompts, old = all && typeof all === 'object' ? all : {};
+  const cur = old[area.key] && typeof old[area.key] === 'object' ? old[area.key] : {};
+  commit(stateOp('cardPrompts', { ...old, [area.key]: { ...cur, ...patch } }), message, stateOp('cardPrompts', all ?? null));
+}
+function cardPromptSettings() {
+  const state = engine.state();
+  return h('section', { class: 'sec' }, h('h2', { text: 'Card prompt' }),
+    h('p', { class: 'note', text: 'In Preparation → Queue, “🃏 Card prompt” on a note copies a prompt for your AI card maker (e.g. a Gemini skill): {word} is the note and {known} a few words you already learned, picked at random from the area’s archive (from different months where possible; the weekly check files when the archive has too few), for the example sentences. The word of an archived card is taken from the line set below (Armenian cards: line 2, after the English meaning), without what is in brackets. Saved in Dropbox.' }),
+    activeSections(state).map(area => {
+      const c = cardPromptOf(state, area.key);
+      const on = h('input', { type: 'checkbox', onchange: ev => saveCardPrompt(area, { on: ev.target.checked }, area.name + ': Card prompt ' + (ev.target.checked ? 'on' : 'off') + '.') });
+      on.checked = c.on;
+      const num = (k, label, min, max) => h('label', { class: 'setting' }, h('span', { text: label }),
+        h('input', { type: 'number', min: String(min), max: String(max), inputmode: 'numeric', value: String(c[k]), 'aria-label': area.name + ' ' + label,
+          onchange: ev => { const v = parseInt(ev.target.value, 10); if (v >= min && v <= max && v !== c[k]) saveCardPrompt(area, { [k]: v }, area.name + ': ' + label.toLowerCase() + ' ' + v + '.'); else render(); } }));
+      const t = h('textarea', { class: 'prompt', rows: 4, spellcheck: 'true', 'aria-label': area.name + ' card prompt' });
+      t.value = c.prompt;
+      return h('div', { class: 'card-prompt-area' },
+        h('label', { class: 'setting check' }, on, h('span', { text: area.name })),
+        c.on ? [num('line', 'Word on line', 1, 9), num('known', 'Known words', 0, 5), t,
+          h('div', { class: 'row' },
+            btn('Save prompt', () => { const v = t.value.trim(); saveCardPrompt(area, { prompt: !v || v === DEFAULT_CARD_PROMPT.trim() ? null : t.value }, area.name + ': card prompt saved.'); }, 'primary'),
+            c.custom ? btn('Reset to default', () => saveCardPrompt(area, { prompt: null }, area.name + ': card prompt reset to the default.')) : null)] : null);
+    }));
+}
+// Copies the card prompt for a queue note: the note, and learned words picked from the archive (loaded as needed)
+function copyCardPrompt(area, card) {
+  const c = cardPromptOf(engine.state(), area.key);
+  const word = plainText(card.body).trim();
+  let lastKnown = [];
+  const text = (async () => {
+    const files = engine.paths('archive/' + area.key + '/');
+    // a few files at random (one word per file first), loaded if not yet on this device
+    const chosen = files.slice().sort(() => Math.random() - 0.5).slice(0, Math.max(c.known + 2, 4));
+    const pools = [];
+    for (const p of chosen) {
+      try { await engine.load(p); } catch (e) { continue; }
+      pools.push({ path: p, words: allCards(engine.doc(p)).map(x => wordOf(x.body, c.line)) });
+    }
+    if (pools.reduce((n, p) => n + p.words.filter(Boolean).length, 0) < c.known)   // too few: the weekly check files too
+      for (const p of WEEK_FILES) pools.push({ path: p, words: (sectionsOf(engine.doc(p)).find(s => s.name === area.name) || { cards: [] }).cards.map(x => wordOf(x.body, c.line)) });
+    const known = pickKnown(pools, c.known, word.split('\n')[0]);
+    L('cardPrompt', { area: area.key, card: cardBrief(card), known });
+    lastKnown = known;
+    return buildCardPrompt(c.prompt, word, known);
+  })();
+  copyLater(text).then(ok => toast(ok ? 'Copied the card prompt' + (lastKnown.length ? ' with ' + lastKnown.join(', ') : ' (no learned words found)') + '. Paste it into your AI card maker.'
+    : 'Couldn’t copy to the clipboard.', ok ? {} : { error: true }));
+}
+// Copies text that is still being made (archive files may load first): iOS allows the clipboard only inside the
+// tap, so the clipboard item is given the promise right away where the browser can take one
+function copyLater(textPromise) {
+  if (window.ClipboardItem && navigator.clipboard && navigator.clipboard.write && window.isSecureContext) {
+    try {
+      const item = new ClipboardItem({ 'text/plain': textPromise.then(t => new Blob([t], { type: 'text/plain' })) });
+      return navigator.clipboard.write([item]).then(() => true, () => textPromise.then(copyText));
+    } catch (e) {}
+  }
+  return textPromise.then(copyText);
 }
 
 function imagePromptSettings() {

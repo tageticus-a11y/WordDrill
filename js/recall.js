@@ -1,19 +1,33 @@
 // Recall practice (pure): the cards typed from memory before Today's list is shown, the text copied for an AI
-// spelling check, and what is typed under each collapsed Weekly check card. All typing stays in this browser
-// only (localStorage), never in Dropbox.
+// spelling check, and what is typed under each collapsed Weekly check card. The typing itself stays in this
+// browser (localStorage); each checked round is also kept as an attempt in attempts.md (Dropbox, see ops.js
+// attemptOps) until a card is remembered, so the AI can compare with earlier attempts.
 
 import { plainText } from './markdown.js';
 
-export const DEFAULT_CHECK_PROMPT = `I'm memorizing words and phrases (Armenian, English, Russian). Below are two lists: what I typed from memory, and the real cards.
+// {typed}, {cards} and {previous} are replaced; the text between {if previous} and {end} is left out when there are
+// no earlier attempts (the first round after a card was remembered, or when they are switched off).
+export const DEFAULT_CHECK_PROMPT = `I'm memorizing words and phrases (Armenian, English, Russian). Below is what I just typed from memory, and the real cards.
 
 Match each typed entry to its card yourself: the order may differ, and some cards may be missing because I couldn't recall them.
 For each typed entry, say whether it is right. If not, write the correct version and put the wrong or missing letters in **bold**.
 Then list the cards I didn't recall at all.
-Ignore formatting, punctuation and letter case unless they change the meaning. Keep the answer short.
+Ignore formatting, punctuation and letter case unless they change the meaning.
+{if previous}
+I have practised these cards before; my earlier attempts are below, oldest first. After the check, add a short "Progress" part:
+- Learned: what I got wrong or missed before and got right now.
+- Still wrong: mistakes I keep making (the same word, the same letters), so I can focus on them.
+- New mistakes: what I got right before but wrong now.
+- One line on the overall trend.
+{end}
+Keep the answer short.
 
-What I typed:
+What I typed now:
 {typed}
-
+{if previous}
+My earlier attempts:
+{previous}
+{end}
 The cards:
 {cards}`;
 
@@ -67,19 +81,34 @@ const numbered = texts => texts.map((t, i) => {
   return (i + 1) + '. ' + lines.map((l, j) => (j ? pad : '') + l).join('\n');
 }).join('\n');
 
+/** The body of an attempt card (attempts.md): the typed entries as a numbered list */
+export const attemptBody = typed => numbered(typed);
+/** Earlier attempts (attempt cards) as the text for {previous}, oldest first: "Attempt 1 (2026-12-10 08:15):\n1. …" */
+export function previousText(cards) {
+  return cards.slice().sort((a, b) => String((a.meta || {}).at || '').localeCompare(String((b.meta || {}).at || '')))
+    .map((c, i) => 'Attempt ' + (i + 1) + ((c.meta || {}).at ? ' (' + c.meta.at + ')' : '') + ':\n' + String(c.body || '').trim())
+    .join('\n\n');
+}
+
 /**
- * The text for the AI check. sections: [{ name, cards: [{ body }] }].
- * {typed} and {cards} in the prompt mark where the lists go; without them the lists are added at the end.
+ * The text for the AI check. sections: [{ name, cards: [{ body }] }]; previous: the earlier attempts as text
+ * (previousText) or '' for none.
+ * {typed}, {cards} and {previous} in the prompt mark where the lists go; without them the lists are added at the
+ * end. Text between {if previous} and {end} is kept only when there are earlier attempts.
  */
-export function buildCheckText(prompt, typed, sections) {
+export function buildCheckText(prompt, typed, sections, previous = '') {
   const typedText = typed.length ? numbered(typed) : '(nothing typed)';
   const cardsText = sections.filter(s => s.cards.length)
     .map(s => (s.name ? s.name + ':\n' : '') + numbered(s.cards.map(c => plainText(c.body))))
     .join('\n\n') || '(no cards)';
-  let p = String(prompt || '');
-  const hasTyped = p.includes('{typed}'), hasCards = p.includes('{cards}');
-  p = p.replace(/\{typed\}|\{cards\}/g, m => (m === '{typed}' ? typedText : cardsText));   // one pass: card text may contain "{cards}"
+  const prev = String(previous || '').trim();
+  let p = String(prompt || '').replace(/\{if previous\}([\s\S]*?)\{end\}/g, (m, inner) => (prev ? inner : ''));
+  const hasTyped = p.includes('{typed}'), hasCards = p.includes('{cards}'), hasPrev = p.includes('{previous}');
+  p = p.replace(/\n{3,}/g, '\n\n');   // where a left-out block was (before the lists go in: they have no empty lines)
+  // one pass: card text may contain "{cards}"
+  p = p.replace(/\{typed\}|\{cards\}|\{previous\}/g, m => (m === '{typed}' ? typedText : m === '{cards}' ? cardsText : prev || '(none)'));
   if (!hasTyped) p += '\n\nWhat I typed:\n' + typedText;
+  if (prev && !hasPrev) p += '\n\nMy earlier attempts (oldest first):\n' + prev;
   if (!hasCards) p += '\n\nThe cards:\n' + cardsText;
   return p.trim() + '\n';
 }

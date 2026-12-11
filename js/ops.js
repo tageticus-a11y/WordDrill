@@ -51,6 +51,9 @@ export const sectionOp = (path, id, section, index) => ({ type: 'section', path,
 
 /* ---- Prepared list and daily targets ---- */
 export const PREPARED = 'prepared.md';
+// Earlier recall attempts (typed from memory, one card per round, meta at = local time), for the AI check to
+// compare with; all erased when a card of Today is remembered (like the picture). No heading (section '').
+export const ATTEMPTS = 'attempts.md';
 // Cards per section to keep in Today; stored in state.json as "targets", edited in Settings
 export const DEFAULT_TARGETS = { Armenian: 2, English: 2, General: 1 };
 // Only the active areas count; a saved value wins, an area without one has its default (0 for a new area)
@@ -276,6 +279,15 @@ export function queueToEndPlan(doc, qPath, card, index, target) {
   }
   return { ops: [moveOp(qPath, target.path, QUEUE_SECTION, card, {}, target.index)], undo: [moveOp(target.path, qPath, QUEUE_SECTION, card, {}, index)], message: 'Moved to the end of the queue.' };
 }
+/** The current recall round as an attempt (id: the round's): added, or its text updated; [] when unchanged */
+export function attemptOps(doc, id, body, at) {
+  const text = normalizeBody(body), f = findCard(doc, id);
+  if (f) return f.card.body === text ? [] : [editOp(ATTEMPTS, f.section.name, f.card, text)];
+  return [{ type: 'add', path: ATTEMPTS, section: '', card: { id, meta: { added: at.slice(0, 10), at }, body: text } }];
+}
+/** Erases every earlier attempt (✓ Remembered) */
+export const clearAttemptsOps = doc => doc.sections.flatMap(s => s.cards).map(c => deleteOp(ATTEMPTS, c.id));
+
 /**
  * A card to the top of its list: an area of Preparation (frontPath = path), or the front of a queue
  * (frontPath = the first queue file: an order op when it is already there, else a move to its index 0)
