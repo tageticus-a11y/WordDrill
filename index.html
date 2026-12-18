@@ -156,6 +156,11 @@
   .pic-drawer-wrap.open .pic-handle { visibility: hidden; }
   @media (hover: hover) and (pointer: fine) and (min-width: 1280px) { .pic-drawer-wrap { display: none; } }
   @media (prefers-reduced-motion: reduce) { .pic-drawer, .pic-backdrop { transition: none; } }
+  .challenge-editor { background: var(--surface); border: 1px solid var(--rule); border-radius: 12px; padding: 8px; margin: 0 0 10px; }
+  .challenge-editor:focus-within { border-color: var(--accent); }
+  .challenge-editor textarea.challenge-box { display: block; width: 100%; min-height: 140px; resize: none; overflow: hidden; border: 0; outline: none;
+    background: none; padding: 4px 6px; margin: 0; font-size: 16px; line-height: 1.5; }
+  .challenge-word { margin: 8px 0 0; }
   .challenge-state { font-weight: 600; color: var(--alert); margin: 6px 0; }
   .challenge-state.done { color: var(--ok); }
   .challenge-result { margin: 8px 0; }

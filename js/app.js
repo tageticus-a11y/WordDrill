@@ -25,7 +25,7 @@ import { cardPromptOf, wordOf, pickKnown, buildCardPrompt, DEFAULT_CARD_PROMPT }
 import { challengeOf, buildChallenge, challengeId, challengeWordsFor, DEFAULT_CHALLENGE_PROMPT } from './challenge.js';
 import { toDom, plainText, toggleWrap, toggleLinePrefix, toggleFence, firstLine, insertTable, insertRule } from './markdown.js';
 
-const APP_VERSION = '48';   // shown in Settings; keep in step with CACHE in sw.js
+const APP_VERSION = '49';   // shown in Settings; keep in step with CACHE in sw.js
 const CORE = [CURRENT, PREPARED, STATE, ATTEMPTS, CHALLENGE, ...WEEK_FILES];
 const $ = s => document.querySelector(s);
 
@@ -351,23 +351,42 @@ function autoSave() {
   }
   saveEdit();
 }
+// The Markdown buttons for a text box (card editor, Translate's result): set(r) applies a {value, start, end}
+// edit; onRule runs after a ― line is put in. The buttons keep the focus (and the selection) in the box.
+function formatTools(t, set, onRule) {
+  const wrap = m => set(toggleWrap(t.value, t.selectionStart, t.selectionEnd, m));
+  const prefix = p => set(toggleLinePrefix(t.value, t.selectionStart, t.selectionEnd, p));
+  const tool = (label, title, fn, cls) => h('button', { type: 'button', class: 'tool ' + (cls || ''), title, 'aria-label': title,
+    onmousedown: ev => ev.preventDefault(), onclick: () => keepScroll(() => { t.focus({ preventScroll: true }); fn(); }) }, label);
+  return [
+    tool('B', 'Bold (Ctrl+B)', () => wrap('**'), 'b'), tool('I', 'Italic (Ctrl+I)', () => wrap('*'), 'i'),
+    tool('U', 'Underline (Ctrl+U): ~text~', () => wrap('~'), 'u'),
+    tool('H', 'Heading: # at the start of the line', () => prefix('# '), 'h'), tool('❝', 'Quote', () => prefix('> ')), tool('•', 'List', () => prefix('- ')), tool('1.', 'Numbered list', () => prefix('1. ')),
+    tool('{ }', 'Box, e.g. for etymology', () => set(toggleFence(t.value, t.selectionStart, t.selectionEnd)), 'box'),
+    tool('⊞', 'Table', () => set(insertTable(t.value, t.selectionStart, t.selectionEnd)), 'table'),
+    tool('―', onRule ? 'Line (---); also marks where ✂ At ― lines splits the card' : 'Line (---)', () => { set(insertRule(t.value, t.selectionStart, t.selectionEnd)); if (onRule) onRule(); }, 'rule')];
+}
+// Ctrl+B / I / U in a text box with formatTools
+function formatKeys(t, set) {
+  t.addEventListener('keydown', ev => {
+    if (!(ev.ctrlKey || ev.metaKey)) return;
+    const m = { b: '**', i: '*', u: '~' }[ev.key.toLowerCase()];
+    if (m) { ev.preventDefault(); set(toggleWrap(t.value, t.selectionStart, t.selectionEnd, m)); }
+  });
+}
 function renderEditor() {
   const e = editing;
   const t = h('textarea', { rows: 3, spellcheck: 'true', autocapitalize: 'sentences', placeholder: 'Word, meaning, examples…' });
   t.value = e.text;
   const grow = () => fitHeight(t);
   const set = r => { replaceText(t, r.value); t.setSelectionRange(r.start, r.end); e.text = t.value; saveDraft(); grow(); };
-  const wrap = m => set(toggleWrap(t.value, t.selectionStart, t.selectionEnd, m));
-  const prefix = p => set(toggleLinePrefix(t.value, t.selectionStart, t.selectionEnd, p));
   t.addEventListener('input', () => { e.text = t.value; saveDraft(); grow(); splitButtons(); });
   t.addEventListener('keydown', ev => {
     const mod = ev.ctrlKey || ev.metaKey;
     if (mod && ev.key === 'Enter') { ev.preventDefault(); saveEdit(); }
     else if (ev.key === 'Escape') { ev.preventDefault(); cancelEdit(); }
-    else if (mod && ev.key.toLowerCase() === 'b') { ev.preventDefault(); wrap('**'); }
-    else if (mod && ev.key.toLowerCase() === 'i') { ev.preventDefault(); wrap('*'); }
-    else if (mod && ev.key.toLowerCase() === 'u') { ev.preventDefault(); wrap('~'); }
   });
+  formatKeys(t, set);
   t.addEventListener('blur', () => {
     if (renderPending) setTimeout(() => { if (renderPending && !typingFocused()) render(); }, 0);
     // Focus moved elsewhere without a click (keyboard, or a tap on iOS that makes no click event).
@@ -391,9 +410,6 @@ function renderEditor() {
   const splitHere = short => e.id ? h('button', { type: 'button', class: 'split', title: 'Split the card at the cursor: the text after it becomes a new card below',
     onmousedown: ev => ev.preventDefault(), onclick: () => splitEdit(t.selectionStart) }, short ? '✂ Here' : '✂ Split here') : null;
   splitButtons();
-  // Toolbar buttons keep the focus (and the selection) in the text box
-  const tool = (label, title, fn, cls) => h('button', { type: 'button', class: 'tool ' + (cls || ''), title, 'aria-label': title,
-    onmousedown: ev => ev.preventDefault(), onclick: () => keepScroll(() => { t.focus({ preventScroll: true }); fn(); }) }, label);
   const keep = (label, fn, cls) => h('button', { type: 'button', class: cls, onmousedown: ev => ev.preventDefault(), onclick: fn }, label);
   // WD Add and the other capture pages: 📋 Paste (iOS asks with its own Paste bubble)
   const paste = CAPTURE && navigator.clipboard && navigator.clipboard.readText ? keep('📋 Paste', () => {
@@ -417,14 +433,9 @@ function renderEditor() {
     // the same buttons as below, smaller, so a long card needn't be scrolled to its end (not on the capture pages)
     CAPTURE ? null : h('div', { class: 'row editor-top' }, keep('Save', saveEdit, 'primary'), keep('Cancel', cancelEdit),
       h('span', { class: 'splits' }, splitHere(true), atMarks[1], byLine[1])),
-    h('div', { class: 'toolbar' },
-      tool('B', 'Bold (Ctrl+B)', () => wrap('**'), 'b'), tool('I', 'Italic (Ctrl+I)', () => wrap('*'), 'i'),
-      tool('U', 'Underline (Ctrl+U): ~text~', () => wrap('~'), 'u'),
-      tool('H', 'Heading: # at the start of the line', () => prefix('# '), 'h'), tool('❝', 'Quote', () => prefix('> ')), tool('•', 'List', () => prefix('- ')), tool('1.', 'Numbered list', () => prefix('1. ')),
-      tool('{ }', 'Box, e.g. for etymology', () => set(toggleFence(t.value, t.selectionStart, t.selectionEnd)), 'box'),
-      tool('⊞', 'Table', () => set(insertTable(t.value, t.selectionStart, t.selectionEnd)), 'table'),
-      tool('―', 'Line (---); also marks where ✂ At ― lines splits the card', () => { set(insertRule(t.value, t.selectionStart, t.selectionEnd)); splitButtons(); }, 'rule'),
-      earlier.length ? tool('↺ ' + earlier.length, 'Earlier versions', () => { list.hidden = !list.hidden; }, 'hist') : null),
+    h('div', { class: 'toolbar' }, formatTools(t, set, splitButtons),
+      earlier.length ? h('button', { type: 'button', class: 'tool hist', title: 'Earlier versions', 'aria-label': 'Earlier versions',
+        onmousedown: ev => ev.preventDefault(), onclick: () => { list.hidden = !list.hidden; } }, '↺ ' + earlier.length) : null),
     t,
     list,
     h('div', { class: 'row' }, keep('Save', saveEdit, 'primary'), paste, keep('Cancel', cancelEdit),
@@ -1479,7 +1490,8 @@ function copyChallenge(another) {
     L('challenge', { area: c.area, words });
     return buildChallenge(c.prompt, words);
   })();
-  copyLater(text).then(ok => {
+  text.then(() => render(), () => {});   // shows today’s word as soon as it is picked
+  Promise.all([copyLater(text), text.catch(() => '')]).then(([ok]) => {
     toast(ok ? (another ? 'Copied with another word.' : 'Copied today’s challenge.') + ' Paste it into the AI chat and translate the sentence it gives you.' + (words && words.length ? '' : ' (No learned words found in the archive.)')
       : 'Couldn’t copy to the clipboard.', ok ? {} : { error: true });
     render();
@@ -1499,20 +1511,24 @@ function renderChallenge() {
   const picked = challengeWordsFor(store.get('wd.challenge'), d);
   const draft = session.get(CH_DRAFT);
   const box = h('textarea', { class: 'prompt challenge-box', rows: 6, spellcheck: 'true', 'aria-label': 'Today’s result',
-    placeholder: 'Paste the AI’s feedback here (or write your own notes)', oninput: ev => session.set(CH_DRAFT, ev.target.value) });
+    placeholder: 'Paste the AI’s feedback here (or write your own notes)', oninput: ev => { session.set(CH_DRAFT, ev.target.value); fitHeight(box); } });
   box.value = draft ?? (mine ? mine.body : '');
+  const setBox = r => { replaceText(box, r.value); box.setSelectionRange(r.start, r.end); session.set(CH_DRAFT, box.value); fitHeight(box); };
+  formatKeys(box, setBox);
+  requestAnimationFrame(() => fitHeight(box));
   const showSaved = mine && draft == null;
   const out = [h('section', { class: 'sec' }, h('h2', { text: 'Translation challenge' }),
     h('p', { class: 'note', text: '1. Copy the prompt and paste it into your AI chat: it gives you a short English sentence built around a word you learned' + (area ? ' (' + area.name + ' archive)' : '') + '. 2. Translate it there. 3. Paste the AI’s feedback below and save.' }),
     h('p', { class: mine ? 'challenge-state done' : 'challenge-state', text: mine ? '✓ Done today' : 'Not done yet today' }),
     h('div', { class: 'row' },
       btn('📋 Copy challenge prompt', () => copyChallenge(false), 'primary', 'The same word all day; “Another word” picks a new one'),
-      picked ? btn('Another word', () => copyChallenge(true), 'link') : null)),
+      picked ? btn('Another word', () => copyChallenge(true), 'link') : null),
+    picked ? h('p', { class: 'challenge-word' }, h('span', { class: 'note', text: (picked.length > 1 ? 'Today’s words: ' : 'Today’s word: ') }), h('strong', { text: picked.join(', ') })) : null),
     h('section', { class: 'sec' }, h('h2', { text: 'Today’s result' }),
       showSaved
         ? [h('div', { class: 'card challenge-result' }, h('div', { class: 'body' }, toDom(mine.body))),
            h('div', { class: 'row' }, btn('✎ Edit', () => { session.set(CH_DRAFT, mine.body); render(); }))]
-        : [box, h('div', { class: 'row' },
+        : [h('div', { class: 'challenge-editor' }, h('div', { class: 'toolbar' }, formatTools(box, setBox)), box), h('div', { class: 'row' },
             btn(mine ? 'Save' : 'Save result', () => saveChallenge(box.value), 'primary', 'Saved in Dropbox; the red dot goes'),
             draft != null && mine ? btn('Cancel', () => { session.set(CH_DRAFT, null); render(); }, 'link') : null)])];
   if (older.length) out.push(h('section', { class: 'sec' }, h('h2', { text: older.length > 1 ? 'Earlier results' : 'Previous result' }),
