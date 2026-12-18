@@ -10,7 +10,7 @@ import {
   CURRENT, STATE, PREPARED, addOp, editOp, deleteOp, restoreOp, orderOp, archiveOp, moveOp, stateOp,
   findCard, targetsOf, rememberPlan, toTodayOp, toPreparedOp, preparedShortage, backToTodayOp, sectionOp,
   sectionsList, activeSections, sectionKey, addSectionPlan, renameSectionPlan, removeSectionPlan, moveSectionPlan,
-  splitPlan, splitAllPlan, splitParts, coverage, coverageText, minCoverage, daysText, mergePlan, queueAddOp, queueToPreparedPlan, queueToEndPlan, toTopPlan, forgotPlan, ATTEMPTS, attemptOps, clearAttemptsOps
+  splitPlan, splitAllPlan, splitParts, coverage, coverageText, minCoverage, daysText, mergePlan, queueAddOp, queueToPreparedPlan, queueToEndPlan, toTopPlan, forgotPlan, ATTEMPTS, attemptOps, clearAttemptsOps, CHALLENGE, challengeResultOps, clearChallengeOps
 } from './ops.js';
 import { queueSettings, queueFiles, isQueueFile, queueNumber, queuePath, appendTarget, soonTarget, QUEUE_SECTION, soonDaysOf, soonPlace, clampDays } from './queue.js';
 import { createVersions } from './versions.js';
@@ -22,10 +22,11 @@ import { PICTURE_DIR, picturePath, pictureProblem, firstImage } from './picture.
 import { createLog, opBrief, cardBrief, docBrief, LOG_DIR, LOG_DAYS, localTime } from './log.js';
 import { DEFAULT_CHECK_PROMPT, promptOf, recallFor, typedTexts, buildCheckText, copyShortcutOf, DEFAULT_COPY_SHORTCUT, checkTypedFor, attemptBody, previousText } from './recall.js';
 import { cardPromptOf, wordOf, pickKnown, buildCardPrompt, DEFAULT_CARD_PROMPT } from './cardprompt.js';
+import { challengeOf, buildChallenge, challengeId, challengeWordsFor, DEFAULT_CHALLENGE_PROMPT } from './challenge.js';
 import { toDom, plainText, toggleWrap, toggleLinePrefix, toggleFence, firstLine, insertTable, insertRule } from './markdown.js';
 
-const APP_VERSION = '47';   // shown in Settings; keep in step with CACHE in sw.js
-const CORE = [CURRENT, PREPARED, STATE, ATTEMPTS, ...WEEK_FILES];
+const APP_VERSION = '48';   // shown in Settings; keep in step with CACHE in sw.js
+const CORE = [CURRENT, PREPARED, STATE, ATTEMPTS, CHALLENGE, ...WEEK_FILES];
 const $ = s => document.querySelector(s);
 
 /* ============ Storage ============ */
@@ -598,7 +599,7 @@ function renderList(path) {
     // With a picture, cards and picture share a .today-split: on a wide computer window (CSS) the picture is a
     // column on the left of the cards; elsewhere it stays below them, as before
     const rest = out.splice(2).concat(reminder(date), preparedReminder());
-    out.push(pic ? h('div', { class: 'today-split' }, h('div', { class: 'today-cards' }, rest), pictureSection()) : [...rest, pictureSection()], quickQueue());
+    out.push(pic ? h('div', { class: 'today-split' }, h('div', { class: 'today-cards' }, rest), pictureSection()) : [...rest, pictureSection()], quickQueue(), pic ? pictureDrawer() : null);
     return out.flat();
   }
   return out;
@@ -630,7 +631,7 @@ const saveRecall = k => store.set(RECALL[k].key, recalls[k]);
 const newRecallId = () => Math.random().toString(36).slice(2, 9);
 const restoreTyped = (k, items, round) => { const r = curRecall(k); r.items = items; if (round) r.round = round; saveRecall(k); render(); };
 // Each checked round is kept as an attempt in attempts.md (Dropbox; id = the round's), so the next AI check can
-// compare with it. Recorded when the list is shown and on Copy for AI check (the same round is updated, not added).
+// compare with it. Recorded on Copy for AI check (copying the same round again updates it, not adds).
 function recordAttempt(k) {
   const r = curRecall(k), typed = typedTexts(r);
   if (!typed.length) return r.round || null;
@@ -653,7 +654,6 @@ function previousToggle(k) {
 // recall.shown: the list was shown after this round of typing; the next Recall panel starts a new round
 function showList(k) {
   const r = curRecall(k);
-  recordAttempt(k);
   r.shown = true; saveRecall(k);
   setListShown(k, true); animateNext = true; render(); window.scrollTo(0, 0);
 }
@@ -1275,6 +1275,7 @@ function renderSettings() {
     promptSettings(),
     imagePromptSettings(),
     cardPromptSettings(),
+    challengeSettings(),
     logSettings(),
     h('section', { class: 'sec' }, h('h2', { text: 'Dropbox' }),
       h('p', { text: 'Cards are Markdown files in Dropbox → Apps → WordDrill.' }),
@@ -1436,17 +1437,7 @@ function copyCardPrompt(area, card) {
   const word = plainText(card.body).trim();
   let lastKnown = [];
   const text = (async () => {
-    const files = engine.paths('archive/' + area.key + '/');
-    // a few files at random (one word per file first), loaded if not yet on this device
-    const chosen = files.slice().sort(() => Math.random() - 0.5).slice(0, Math.max(c.known + 2, 4));
-    const pools = [];
-    for (const p of chosen) {
-      try { await engine.load(p); } catch (e) { continue; }
-      pools.push({ path: p, words: allCards(engine.doc(p)).map(x => wordOf(x.body, c.line)) });
-    }
-    if (pools.reduce((n, p) => n + p.words.filter(Boolean).length, 0) < c.known)   // too few: the weekly check files too
-      for (const p of WEEK_FILES) pools.push({ path: p, words: (sectionsOf(engine.doc(p)).find(s => s.name === area.name) || { cards: [] }).cards.map(x => wordOf(x.body, c.line)) });
-    const known = pickKnown(pools, c.known, word.split('\n')[0]);
+    const known = await learnedWords(area.key, c.line, c.known, word.split('\n')[0]);
     L('cardPrompt', { area: area.key, card: cardBrief(card), known });
     lastKnown = known;
     return buildCardPrompt(c.prompt, word, known);
@@ -1454,6 +1445,110 @@ function copyCardPrompt(area, card) {
   copyLater(text).then(ok => toast(ok ? 'Copied the card prompt' + (lastKnown.length ? ' with ' + lastKnown.join(', ') : ' (no learned words found)') + '. Paste it into your AI card maker.'
     : 'Couldn’t copy to the clipboard.', ok ? {} : { error: true }));
 }
+// Words the user already learned in an area: n picked at random from a few archive files (one word per file
+// first; files loaded if not yet on this device), from the given line of each card; the weekday files of the
+// area too when the archive has too few. Never the excluded word.
+async function learnedWords(key, line, n, exclude) {
+  const files = engine.paths('archive/' + key + '/');
+  const chosen = files.slice().sort(() => Math.random() - 0.5).slice(0, Math.max(n + 2, 4));
+  const pools = [];
+  for (const p of chosen) {
+    try { await engine.load(p); } catch (e) { continue; }
+    pools.push({ path: p, words: allCards(engine.doc(p)).map(x => wordOf(x.body, line)) });
+  }
+  const area = sectionsList(engine.state()).find(a => a.key === key);
+  if (area && pools.reduce((k, p) => k + p.words.filter(Boolean).length, 0) < n)
+    for (const p of WEEK_FILES) pools.push({ path: p, words: (sectionsOf(engine.doc(p)).find(s => s.name === area.name) || { cards: [] }).cards.map(x => wordOf(x.body, line)) });
+  return pickKnown(pools, n, exclude);
+}
+
+/* ============ Translate: the daily translation challenge (js/challenge.js) ============ */
+// Copy the prompt → the AI gives an English sentence around a learned word → translate it in the AI chat →
+// paste the AI's feedback here and save. The tab has a red dot until today's result is saved. The previous
+// day's result stays (challenge.md) until Clear. Today's word is kept on this device (wd.challenge).
+const CH_DRAFT = 'wd.challengeDraft';
+function copyChallenge(another) {
+  const c = challengeOf(engine.state()), d = today(), had = challengeWordsFor(store.get('wd.challenge'), d);
+  let words = another ? null : had;
+  const text = (async () => {
+    if (!words) {
+      words = await learnedWords(c.area, c.line, c.words, had ? had[0] : '');
+      if (!words.length && had) words = had;
+      store.set('wd.challenge', { date: d, words });
+    }
+    L('challenge', { area: c.area, words });
+    return buildChallenge(c.prompt, words);
+  })();
+  copyLater(text).then(ok => {
+    toast(ok ? (another ? 'Copied with another word.' : 'Copied today’s challenge.') + ' Paste it into the AI chat and translate the sentence it gives you.' + (words && words.length ? '' : ' (No learned words found in the archive.)')
+      : 'Couldn’t copy to the clipboard.', ok ? {} : { error: true });
+    render();
+  });
+}
+function saveChallenge(text) {
+  const d = today(), words = challengeWordsFor(store.get('wd.challenge'), d) || [];
+  const body = text.trim() ? text : 'Done.';
+  commit(challengeResultOps(engine.doc(CHALLENGE), d, body, words), 'Today’s challenge result saved.');
+  session.set(CH_DRAFT, null);
+  render();
+}
+function renderChallenge() {
+  const c = challengeOf(engine.state()), d = today();
+  const cards = allCards(engine.doc(CHALLENGE)), mine = cards.find(x => x.id === challengeId(d)), older = cards.filter(x => x !== mine);
+  const area = sectionsList(engine.state()).find(a => a.key === c.area);
+  const picked = challengeWordsFor(store.get('wd.challenge'), d);
+  const draft = session.get(CH_DRAFT);
+  const box = h('textarea', { class: 'prompt challenge-box', rows: 6, spellcheck: 'true', 'aria-label': 'Today’s result',
+    placeholder: 'Paste the AI’s feedback here (or write your own notes)', oninput: ev => session.set(CH_DRAFT, ev.target.value) });
+  box.value = draft ?? (mine ? mine.body : '');
+  const showSaved = mine && draft == null;
+  const out = [h('section', { class: 'sec' }, h('h2', { text: 'Translation challenge' }),
+    h('p', { class: 'note', text: '1. Copy the prompt and paste it into your AI chat: it gives you a short English sentence built around a word you learned' + (area ? ' (' + area.name + ' archive)' : '') + '. 2. Translate it there. 3. Paste the AI’s feedback below and save.' }),
+    h('p', { class: mine ? 'challenge-state done' : 'challenge-state', text: mine ? '✓ Done today' : 'Not done yet today' }),
+    h('div', { class: 'row' },
+      btn('📋 Copy challenge prompt', () => copyChallenge(false), 'primary', 'The same word all day; “Another word” picks a new one'),
+      picked ? btn('Another word', () => copyChallenge(true), 'link') : null)),
+    h('section', { class: 'sec' }, h('h2', { text: 'Today’s result' }),
+      showSaved
+        ? [h('div', { class: 'card challenge-result' }, h('div', { class: 'body' }, toDom(mine.body))),
+           h('div', { class: 'row' }, btn('✎ Edit', () => { session.set(CH_DRAFT, mine.body); render(); }))]
+        : [box, h('div', { class: 'row' },
+            btn(mine ? 'Save' : 'Save result', () => saveChallenge(box.value), 'primary', 'Saved in Dropbox; the red dot goes'),
+            draft != null && mine ? btn('Cancel', () => { session.set(CH_DRAFT, null); render(); }, 'link') : null)])];
+  if (older.length) out.push(h('section', { class: 'sec' }, h('h2', { text: older.length > 1 ? 'Earlier results' : 'Previous result' }),
+    older.map(x => h('div', { class: 'card challenge-result' },
+      h('p', { class: 'note', text: (x.meta.date ? weekday(x.meta.date).name + ' ' + shortDate(x.meta.date) : '') + (x.meta.words ? ' · ' + x.meta.words : '') }),
+      h('div', { class: 'body' }, toDom(x.body)))),
+    h('div', { class: 'row' }, btn('Clear', () => {
+      const ops = clearChallengeOps(engine.doc(CHALLENGE), d);
+      commit(ops, older.length > 1 ? 'Earlier results cleared.' : 'Previous result cleared.', older.map(x => ({ type: 'add', path: CHALLENGE, section: '', card: x })));
+      render();
+    }, 'link danger-link', 'Removes it from Dropbox (Undo brings it back)'))));
+  return out;
+}
+function challengeSettings() {
+  const state = engine.state(), c = challengeOf(state), old = state.challenge ?? null;
+  const save = (patch, message) => commit(stateOp('challenge', { ...(old && typeof old === 'object' ? old : {}), ...patch }), message, stateOp('challenge', old));
+  const on = h('input', { type: 'checkbox', onchange: ev => save({ on: ev.target.checked }, 'Translate tab ' + (ev.target.checked ? 'on' : 'off') + '.') });
+  on.checked = c.on;
+  const areas = activeSections(state);
+  const sel = h('select', { 'aria-label': 'Area for the challenge', onchange: ev => save({ area: ev.target.value }, 'Challenge words from ' + ev.target.selectedOptions[0].textContent + '.') },
+    areas.map(a => { const o = h('option', { value: a.key, text: a.name }); if (a.key === c.area) o.selected = true; return o; }));
+  const num = (k, label, min, max) => h('label', { class: 'setting' }, h('span', { text: label }),
+    h('input', { type: 'number', min: String(min), max: String(max), inputmode: 'numeric', value: String(c[k]), 'aria-label': label,
+      onchange: ev => { const v = parseInt(ev.target.value, 10); if (v >= min && v <= max && v !== c[k]) save({ [k]: v }, label + ': ' + v + '.'); else render(); } }));
+  const t = h('textarea', { class: 'prompt', rows: 10, spellcheck: 'true', 'aria-label': 'Challenge prompt' });
+  t.value = c.prompt;
+  return h('section', { class: 'sec' }, h('h2', { text: 'Translation challenge' }),
+    h('p', { class: 'note', text: 'The Translate tab: a daily prompt for your AI chat with a word you learned, picked at random from the area’s archive, taken from the line set below ({word} in the prompt). Line 1 of an Armenian card is its English meaning, so the Armenian word isn’t given away; line 2 would give the word itself. The tab has a red dot until today’s result is saved. Saved in Dropbox.' }),
+    h('label', { class: 'setting check' }, on, h('span', { text: 'Show the Translate tab' })),
+    c.on ? [h('label', { class: 'setting' }, h('span', { text: 'Words from' }), sel),
+      num('line', 'Word on line', 1, 9), num('words', 'Words per sentence', 1, 3), t,
+      h('div', { class: 'row' },
+        btn('Save prompt', () => { const v = t.value.trim(); save({ prompt: !v || v === DEFAULT_CHALLENGE_PROMPT.trim() ? null : t.value }, 'Challenge prompt saved.'); }, 'primary'),
+        c.custom ? btn('Reset to default', () => { if (confirm('Replace your challenge prompt with the default one?')) save({ prompt: null }, 'Challenge prompt reset to the default.'); }) : null)] : null);
+}
+
 // Copies text that is still being made (archive files may load first): iOS allows the clipboard only inside the
 // tap, so the clipboard item is given the promise right away where the browser can take one
 function copyLater(textPromise) {
@@ -1600,6 +1695,36 @@ function openPicture() {
   document.addEventListener('keydown', key);
   document.body.append(box);
 }
+// Phones and narrower windows: the picture also slides in from the left edge (a swipe from the edge or the
+// 🖼 tab), so it needn't be scrolled to; a swipe to the left, a tap outside or ‹ puts it away. Not open after a render.
+function pictureDrawer() {
+  const wrap = h('div', { class: 'pic-drawer-wrap' });
+  const close = () => wrap.classList.remove('open');
+  const panel = h('div', { class: 'pic-drawer', role: 'dialog', 'aria-label': 'Today’s picture' },
+    h('button', { type: 'button', class: 'picture-thumb', title: 'Open full screen', onclick: openPicture }, h('img', { src: pic.url, alt: 'Today’s picture' })),
+    h('button', { type: 'button', class: 'pic-drawer-close', 'aria-label': 'Put the picture away', text: '‹', onclick: close }));
+  wrap.append(h('button', { type: 'button', class: 'pic-handle', title: 'Show the picture', 'aria-label': 'Show the picture', text: '🖼', onclick: () => wrap.classList.add('open') }),
+    h('div', { class: 'pic-backdrop', onclick: close }), panel);
+  return wrap;
+}
+// The swipe: from the left edge to the right opens the drawer; to the left closes it (wired once)
+function wirePictureSwipe() {
+  let start = null;
+  document.addEventListener('touchstart', ev => {
+    const w = document.querySelector('.pic-drawer-wrap'), t = ev.touches[0];
+    if (!w || ev.touches.length !== 1 || getComputedStyle(w).display === 'none') { start = null; return; }
+    const open = w.classList.contains('open');
+    start = open || t.clientX < 28 ? { x: t.clientX, y: t.clientY, open, w } : null;
+  }, { passive: true });
+  document.addEventListener('touchmove', ev => {
+    if (!start) return;
+    const t = ev.touches[0], dx = t.clientX - start.x, dy = t.clientY - start.y;
+    if (Math.abs(dy) > Math.abs(dx) && Math.abs(dy) > 12) { start = null; return; }   // scrolling, not a swipe
+    if (!start.open && dx > 40) { start.w.classList.add('open'); start = null; }
+    else if (start.open && dx < -40) { start.w.classList.remove('open'); start = null; }
+  }, { passive: true });
+  document.addEventListener('touchend', () => { start = null; }, { passive: true });
+}
 // hidden: Today's cards are hidden for recall, so the picture (a hint) is too; saving one still works
 function pictureSection(hidden) {
   const file = h('input', { type: 'file', accept: 'image/*', hidden: true, onchange: ev => { const f = ev.target.files[0]; if (f) savePicture(f); ev.target.value = ''; } });
@@ -1649,8 +1774,12 @@ function render() {
   animateNext = false;
   const before = animate ? cardRects() : null;
   if (CAPTURE) { if (!engine) return; $('#view').replaceChildren(...captureView().filter(Boolean)); return; }
+  const ch = challengeOf(engine.state());
+  $('[data-tab=translate]').hidden = !ch.on;
+  document.documentElement.classList.toggle('tabs5', ch.on);
+  if (tab === 'translate' && !ch.on) tab = 'today';
   document.querySelectorAll('[data-tab]').forEach(b => b.classList.toggle('on', b.dataset.tab === tab));
-  const view = { today: () => renderList(CURRENT), prepared: () => renderList(PREPARED), check: renderCheck, archive: renderArchive, settings: renderSettings }[tab] || (() => renderList(CURRENT));
+  const view = { today: () => renderList(CURRENT), prepared: () => renderList(PREPARED), check: renderCheck, archive: renderArchive, translate: renderChallenge, settings: renderSettings }[tab] || (() => renderList(CURRENT));
   $('#view').replaceChildren(...[view()].flat().filter(Boolean));
   if (animate) playMoves(before);
   if (timer) timer.refresh();   // timer settings may have changed (here or synced)
@@ -1661,6 +1790,7 @@ function render() {
   }
   // Red dots: cards to check today / Prepared low. Blinking tab: a section of Prepared is empty.
   $('#checkBadge').hidden = !dueToday(today());
+  $('#challengeBadge').hidden = !(ch.on && !findCard(engine.doc(CHALLENGE), challengeId(today())));
   const short = preparedShortage(engine.doc(PREPARED), targetsOf(engine.state()));
   $('#preparedBadge').hidden = !short.length;
   // The Preparation tab: the shortest coverage over the areas ("1d" when Armenian has 6 days and English 1)
@@ -1686,6 +1816,7 @@ function focusFirstBox() {
 }
 /* ============ Start ============ */
 function wire() {
+  if (!CAPTURE) wirePictureSwipe();
   if (!CAPTURE) timer = mountTimer({ button: $('#timerBtn'), panel: $('#timerPanel'), store, settings: () => timerSettings(engine.state()), onStart: focusFirstBox });
   // Settings → Timer → Change: the next key combination becomes the shortcut (before any other key handling)
   window.addEventListener('keydown', ev => {

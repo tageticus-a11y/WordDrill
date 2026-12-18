@@ -54,6 +54,7 @@ export const PREPARED = 'prepared.md';
 // Earlier recall attempts (typed from memory, one card per round, meta at = local time), for the AI check to
 // compare with; all erased when a card of Today is remembered (like the picture). No heading (section '').
 export const ATTEMPTS = 'attempts.md';
+export const CHALLENGE = 'challenge.md';   // the daily translation challenge: today's result and the previous day's
 // Cards per section to keep in Today; stored in state.json as "targets", edited in Settings
 export const DEFAULT_TARGETS = { Armenian: 2, English: 2, General: 1 };
 // Only the active areas count; a saved value wins, an area without one has its default (0 for a new area)
@@ -287,6 +288,16 @@ export function attemptOps(doc, id, body, at) {
 }
 /** Erases every earlier attempt (✓ Remembered) */
 export const clearAttemptsOps = doc => doc.sections.flatMap(s => s.cards).map(c => deleteOp(ATTEMPTS, c.id));
+
+/** Today's translation challenge result (id: "c" + date): added, or its text updated; [] when unchanged */
+export function challengeResultOps(doc, date, body, words) {
+  const id = 'c' + date.replace(/-/g, ''), text = normalizeBody(body), f = findCard(doc, id);
+  if (f) return f.card.body === text ? [] : [editOp(CHALLENGE, f.section.name, f.card, text)];
+  return [{ type: 'add', path: CHALLENGE, section: '', card: { id, meta: { date, words: words.join(', ') }, body: text } }];
+}
+/** Clears the results of earlier days (today's stays) */
+export const clearChallengeOps = (doc, date) => doc.sections.flatMap(s => s.cards)
+  .filter(c => c.id !== 'c' + date.replace(/-/g, '')).map(c => deleteOp(CHALLENGE, c.id));
 
 /**
  * A card to the top of its list: an area of Preparation (frontPath = path), or the front of a queue
