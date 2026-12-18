@@ -25,7 +25,7 @@ import { cardPromptOf, wordOf, pickKnown, buildCardPrompt, DEFAULT_CARD_PROMPT }
 import { challengeOf, buildChallenge, challengeId, challengeWordsFor, DEFAULT_CHALLENGE_PROMPT } from './challenge.js';
 import { toDom, plainText, toggleWrap, toggleLinePrefix, toggleFence, firstLine, insertTable, insertRule } from './markdown.js';
 
-const APP_VERSION = '49';   // shown in Settings; keep in step with CACHE in sw.js
+const APP_VERSION = '50';   // shown in Settings; keep in step with CACHE in sw.js
 const CORE = [CURRENT, PREPARED, STATE, ATTEMPTS, CHALLENGE, ...WEEK_FILES];
 const $ = s => document.querySelector(s);
 
@@ -1526,7 +1526,7 @@ function renderChallenge() {
     picked ? h('p', { class: 'challenge-word' }, h('span', { class: 'note', text: (picked.length > 1 ? 'Today’s words: ' : 'Today’s word: ') }), h('strong', { text: picked.join(', ') })) : null),
     h('section', { class: 'sec' }, h('h2', { text: 'Today’s result' }),
       showSaved
-        ? [h('div', { class: 'card challenge-result' }, h('div', { class: 'body' }, toDom(mine.body))),
+        ? [h('div', { class: 'card challenge-result' }, h('div', { class: 'body md' }, toDom(mine.body))),
            h('div', { class: 'row' }, btn('✎ Edit', () => { session.set(CH_DRAFT, mine.body); render(); }))]
         : [h('div', { class: 'challenge-editor' }, h('div', { class: 'toolbar' }, formatTools(box, setBox)), box), h('div', { class: 'row' },
             btn(mine ? 'Save' : 'Save result', () => saveChallenge(box.value), 'primary', 'Saved in Dropbox; the red dot goes'),
@@ -1534,7 +1534,7 @@ function renderChallenge() {
   if (older.length) out.push(h('section', { class: 'sec' }, h('h2', { text: older.length > 1 ? 'Earlier results' : 'Previous result' }),
     older.map(x => h('div', { class: 'card challenge-result' },
       h('p', { class: 'note', text: (x.meta.date ? weekday(x.meta.date).name + ' ' + shortDate(x.meta.date) : '') + (x.meta.words ? ' · ' + x.meta.words : '') }),
-      h('div', { class: 'body' }, toDom(x.body)))),
+      h('div', { class: 'body md' }, toDom(x.body)))),
     h('div', { class: 'row' }, btn('Clear', () => {
       const ops = clearChallengeOps(engine.doc(CHALLENGE), d);
       commit(ops, older.length > 1 ? 'Earlier results cleared.' : 'Previous result cleared.', older.map(x => ({ type: 'add', path: CHALLENGE, section: '', card: x })));
